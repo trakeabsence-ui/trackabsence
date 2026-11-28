@@ -305,7 +305,7 @@ export async function loadAppData(profile: Profile): Promise<AppData> {
     .filter((s) => s.risk === 'at_risk' || s.risk === 'critical')
     .sort((a, b) => a.attendance - b.attendance)
 
-  const timetable = rules
+  const rulesTimetable = rules
     .filter((r: any) => visibleClassIds.has(r.class_id))
     .map((r: any) => {
       const cls = classById.get(r.class_id) as any
@@ -325,6 +325,33 @@ export async function loadAppData(profile: Profile): Promise<AppData> {
     })
 
   const visibleSessions = sessions.filter((s: any) => visibleClassIds.has(s.class_id))
+  const ruleKeys = new Set(rulesTimetable.map((r: any) => `${r.classId}-${r.day}-${r.start}`))
+  const sessionEntries: any[] = []
+  for (const s of visibleSessions) {
+    const sDate = new Date(s.starts_at)
+    const day = DAYS[weekdayIndex(sDate.getDay() === 0 ? 7 : sDate.getDay())]
+    const start = fmtTime(s.starts_at)
+    const end = fmtTime(s.ends_at)
+    const key = `${s.class_id}-${day}-${start}`
+    if (!ruleKeys.has(key)) {
+      ruleKeys.add(key)
+      const cls = classById.get(s.class_id) as any
+      sessionEntries.push({
+        id: s.id,
+        classId: s.class_id,
+        day,
+        start,
+        end,
+        room: s.room ?? cls?.room ?? '—',
+        code: cls?.code ?? '—',
+        title: cls?.title ?? '—',
+        color: cls?.color || COLORS[0],
+        tint: TINTS[0],
+      })
+    }
+  }
+
+  const timetable = [...rulesTimetable, ...sessionEntries]
   const sessionById = new Map(visibleSessions.map((s: any) => [s.id, s]))
   const attendanceBySession = new Map<string, any[]>()
   for (const row of attendance) {

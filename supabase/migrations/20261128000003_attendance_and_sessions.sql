@@ -250,3 +250,79 @@ grant execute on function public.rpc_issue_qr_token(uuid) to authenticated, serv
 grant execute on function public.rpc_check_in(text) to authenticated, service_role;
 grant execute on function public.rpc_current_session(uuid) to authenticated, service_role;
 grant execute on function public.rpc_get_session_attendance_history(uuid) to authenticated, service_role;
+
+-- 7. Schedule Rule Creator & Session Generator RPC
+create or replace function public.rpc_create_schedule_session(
+  p_class_id uuid,
+  p_weekday smallint,
+  p_start_time time,
+  p_end_time time,
+  p_room text default null
+)
+returns public.schedule_rules
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_inst uuid;
+  v_class public.classes;
+  v_cm_id uuid;
+  v_module_id uuid;
+  v_rule public.schedule_rules;
+  v_term public.terms;
+  v_from date;
+  v_until date;
+  v_now date := current_date;
+  v_teacher_id uuid;
+begin
+  select * into v_class from public.classes where id = p_class_id;
+  if not found then raise exception 'class_not_found' using errcode = 'P0002'; end if;
+
+  v_inst := v_class.institution_id;
+  v_teacher_id := coalesce(v_class.teacher_id, auth.uid());
+
+  -- Ensure term dates
+  select * into v_term from public.terms where institution_id = v_inst and is_active limit 1;
+  if not found then
+    select * into v_term from public.terms where institution_id = v_inst order by starts_on desc limit 1;
+  end if;
+
+  v_from := coalesce(v_term.starts_on, v_now);
+  v_until := coalesce(v_term.ends_on, v_now + interval '120 days');
+
+  -- Ensure class_modules row exists
+  select id into v_cm_id from public.class_modules where class_id = p_class_id limit 1;
+  if v_cm_id is null then
+    select id into v_module_id from public.modules where institution_id = v_inst and owner_teacher_id = v_teacher_id limit 1;
+    if v_module_id is null then
+      select id into v_module_id from public.modules where institution_id = v_inst limit 1;
+    end if;
+
+    if v_module_id is null then
+      insert into public.modules (institution_id, owner_teacher_id, code, title, credits, hours_total)
+      values (v_inst, v_teacher_id, v_class.code, v_class.title, 3, 45)
+      returning id into v_module_id;
+    end if;
+
+    insert into public.class_modules (institution_id, class_id, module_id)
+    values (v_inst, p_class_id, v_module_id)
+    on conflict (class_id, module_id) do update set id = class_modules.id
+    returning id into v_cm_id;
+  end if;
+
+  -- Insert schedule rule
+  insert into public.schedule_rules (
+    institution_id, class_id, class_module_id, weekday,
+    starts_at_time, ends_at_time, room, valid_from, valid_until,
+    is_active, created_by
+  ) values (
+    v_inst, p_class_id, v_cm_id, p_weekday,
+    p_start_time, p_end_time, coalesce(p_room, v_class.room), v_from, v_until,
+    true, auth.uid()
+  ) returning * into v_rule;
+
+  -- Generate sessions for this class
+  perform public.rpc_generate_sessions(p_class_id, v_from, v_until, false);
+
+  return v_rule;
+end $$;
+
+grant execute on function public.rpc_create_schedule_session(uuid, smallint, time, time, text) to authenticated, service_role;

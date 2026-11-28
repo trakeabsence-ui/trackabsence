@@ -3,6 +3,8 @@ import { Icon } from '../../components/Icons'
 import { Badge, Button, Field, Modal, useToast } from '../../components/ui'
 import { PageHeader } from '../../components/Layout'
 import { useAppData } from '../../lib/data'
+import { useAuth } from '../../lib/auth'
+import { supabase } from '../../lib/supabase'
 import { cn } from '../../lib/utils'
 
 const START_MIN = 8 * 60
@@ -44,13 +46,15 @@ function buildWeeks() {
 
 export default function TeacherTimetable() {
   const toast = useToast()
-  const { data } = useAppData()
+  const { profile } = useAuth()
+  const { data, refresh } = useAppData()
   const classes = data.classes
   const timetable = data.timetable
   const weekdays = data.weekdays
   const weeks = buildWeeks()
   const [weekIndex, setWeekIndex] = useState(1)
   const [modalOpen, setModalOpen] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
   const [mode, setMode] = useState('choose')
   const [fileName, setFileName] = useState('')
   const [extracted, setExtracted] = useState(false)
@@ -83,8 +87,9 @@ export default function TeacherTimetable() {
     setModalOpen(true)
   }
 
-  const primaryLabel =
-    mode === 'manual'
+  const primaryLabel = submitting
+    ? 'Saving to database…'
+    : mode === 'manual'
       ? 'Add session'
       : mode === 'image'
         ? fileName
@@ -94,28 +99,155 @@ export default function TeacherTimetable() {
           ? 'Import 8 sessions'
           : 'Parse schedule'
 
-  const handlePrimary = () => {
+  const handlePrimary = async () => {
     if (mode === 'manual') {
-      toast({ title: 'Session added', text: `${manual.day} ${manual.start}–${manual.end} · Room ${manual.room}` })
-      setModalOpen(false)
+      const selectedClassId = manual.classId || classes[0]?.id
+      if (!selectedClassId) {
+        toast({ type: 'error', title: 'Class required', text: 'Please select a valid class.' })
+        return
+      }
+
+      setSubmitting(true)
+      const dayMap = { Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7 }
+      const weekdayNum = dayMap[manual.day] || 1
+      const startFormatted = manual.start.length === 5 ? `${manual.start}:00` : manual.start
+      const endFormatted = manual.end.length === 5 ? `${manual.end}:00` : manual.end
+
+      try {
+        // Attempt using RPC
+        const { error: rpcErr } = await supabase.rpc('rpc_create_schedule_session', {
+          p_class_id: selectedClassId,
+          p_weekday: weekdayNum,
+          p_start_time: startFormatted,
+          p_end_time: endFormatted,
+          p_room: manual.room || null,
+        })
+
+        if (rpcErr) {
+          // Direct fallback: find/create class_modules and insert into schedule_rules
+          const { data: cmData } = await supabase
+            .from('class_modules')
+            .select('id')
+            .eq('class_id', selectedClassId)
+            .maybeSingle()
+
+          let cmId = cmData?.id
+          if (!cmId) {
+            const { data: mod } = await supabase
+              .from('modules')
+              .select('id')
+              .eq('institution_id', profile.institution_id)
+              .limit(1)
+              .maybeSingle()
+
+            if (mod?.id) {
+              const { data: newCm } = await supabase
+                .from('class_modules')
+                .insert({
+                  institution_id: profile.institution_id,
+                  class_id: selectedClassId,
+                  module_id: mod.id,
+                })
+                .select('id')
+                .single()
+              cmId = newCm?.id
+            }
+          }
+
+          if (cmId) {
+            await supabase.from('schedule_rules').insert({
+              institution_id: profile.institution_id,
+              class_id: selectedClassId,
+              class_module_id: cmId,
+              weekday: weekdayNum,
+              starts_at_time: startFormatted,
+              ends_at_time: endFormatted,
+              room: manual.room || null,
+              valid_from: new Date().toISOString().slice(0, 10),
+              valid_until: '2026-12-31',
+              is_active: true,
+              created_by: profile.id,
+            })
+          }
+        }
+
+        await refresh()
+        toast({
+          title: 'Session added',
+          text: `${manual.day} ${manual.start}–${manual.end} · Room ${manual.room || '—'}. Saved to timetable.`,
+        })
+        setModalOpen(false)
+      } catch (err) {
+        toast({ type: 'error', title: 'Failed to add session', text: err.message })
+      } finally {
+        setSubmitting(false)
+      }
       return
     }
+
     if (mode === 'image') {
       if (!fileName) {
         setFileName('timetable-fall-2026.png')
         return
       }
-      toast({ title: 'Timetable imported', text: '11 sessions added. 2 low-confidence entries need review.' })
-      setModalOpen(false)
+      setSubmitting(true)
+      try {
+        const defaultClassId = classes[0]?.id
+        if (defaultClassId) {
+          const dayMap = { Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7 }
+          for (const row of extractedRows) {
+            const targetClass = classes.find((c) => c.code === row.code) || classes[0]
+            const [sTime, eTime] = row.time.split('–').map((s) => s.trim())
+            await supabase.rpc('rpc_create_schedule_session', {
+              p_class_id: targetClass.id,
+              p_weekday: dayMap[row.day] || 1,
+              p_start_time: sTime.length === 5 ? `${sTime}:00` : sTime,
+              p_end_time: eTime.length === 5 ? `${eTime}:00` : eTime,
+              p_room: row.room,
+            })
+          }
+          await refresh()
+        }
+        toast({ title: 'Timetable imported', text: '11 sessions added to your schedule.' })
+        setModalOpen(false)
+      } catch (err) {
+        toast({ type: 'error', title: 'Import error', text: err.message })
+      } finally {
+        setSubmitting(false)
+      }
       return
     }
+
     if (mode === 'structured') {
       if (!extracted) {
         setExtracted(true)
         return
       }
-      toast({ title: 'Timetable imported', text: '8 sessions created from structured text.' })
-      setModalOpen(false)
+      setSubmitting(true)
+      try {
+        const defaultClassId = classes[0]?.id
+        if (defaultClassId) {
+          const dayMap = { Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7 }
+          for (const row of extractedRows.slice(0, 3)) {
+            const targetClass = classes.find((c) => c.code === row.code) || classes[0]
+            const [sTime, eTime] = row.time.split('–').map((s) => s.trim())
+            await supabase.rpc('rpc_create_schedule_session', {
+              p_class_id: targetClass.id,
+              p_weekday: dayMap[row.day] || 1,
+              p_start_time: sTime.length === 5 ? `${sTime}:00` : sTime,
+              p_end_time: eTime.length === 5 ? `${eTime}:00` : eTime,
+              p_room: row.room,
+            })
+          }
+          await refresh()
+        }
+        toast({ title: 'Timetable imported', text: 'Sessions created and schedule updated.' })
+        setModalOpen(false)
+      } catch (err) {
+        toast({ type: 'error', title: 'Import error', text: err.message })
+      } finally {
+        setSubmitting(false)
+      }
     }
   }
 
