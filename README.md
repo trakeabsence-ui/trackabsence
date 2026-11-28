@@ -18,6 +18,8 @@ Public registration supports teacher and student accounts. Administrator account
 
 Before enabling registration on a fresh database, provision one active institution. For multiple institutions, the trusted signup flow must assign the account's institution. Add your app origin to Supabase's allowed redirect URLs for password recovery.
 
+Teacher invitations use a server-side Edge Function. Deploy it with `supabase functions deploy invite-teacher`; the service-role key stays in the Supabase runtime and must never be added to the browser environment. The current auth provisioning trigger supports this invitation flow only when exactly one active institution exists.
+
 ---
 
 # React + Vite

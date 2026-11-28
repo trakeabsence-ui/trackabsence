@@ -1,24 +1,80 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Icon } from '../../components/Icons'
 import { Avatar, Badge, Button, Progress, RateCell, useToast } from '../../components/ui'
 import { SessionStatusBadge } from '../../components/Layout'
 import { navigate } from '../../lib/navigation'
 import { Donut, LineChart } from '../../components/Charts'
-import {
-  classById,
-  sessionHistory,
-  studentsByClass,
-  teacherDistribution,
-  teacherTrend,
-  timetable,
-} from '../../data/mockData'
+import { useAppData } from '../../lib/data'
+import { supabase } from '../../lib/supabase'
 import { formatPct, riskMeta } from '../../lib/utils'
 import { cn } from '../../lib/utils'
 
 export default function ClassDetail({ classId }) {
   const toast = useToast()
-  const cls = classById(classId)
+  const { data, refresh } = useAppData()
+  const fromContext = data?.classes?.find((item) => item.id === classId)
+  const [cls, setCls] = useState(fromContext || null)
+  const [loading, setLoading] = useState(!fromContext)
   const [tab, setTab] = useState('overview')
+
+  useEffect(() => {
+    if (fromContext) {
+      setCls(fromContext)
+      setLoading(false)
+      return
+    }
+
+    let active = true
+    const fetchDirect = async () => {
+      setLoading(true)
+      try {
+        const { data: row } = await supabase
+          .from('classes')
+          .select('*, terms(name)')
+          .eq('id', classId)
+          .maybeSingle()
+
+        if (!active) return
+
+        if (row) {
+          setCls({
+            id: row.id,
+            code: row.code,
+            title: row.title,
+            description: row.description || '',
+            room: row.room || 'TBD',
+            term: row.terms?.name || 'Current Term',
+            teacher: 'Assigned Teacher',
+            schedule: 'Schedule pending',
+            students: row.expected_students || 0,
+            sessions: 0,
+            attendance: 0,
+            nextSession: 'Not scheduled',
+            color: row.color || '#2563EB',
+            tint: '#EFF6FF',
+          })
+          if (refresh) void refresh()
+        } else {
+          setCls(null)
+        }
+      } catch {
+        if (active) setCls(null)
+      } finally {
+        if (active) setLoading(false)
+      }
+    }
+
+    void fetchDirect()
+    return () => { active = false }
+  }, [classId, fromContext, refresh])
+
+  if (loading) {
+    return (
+      <div className="card" style={{ padding: 48, textAlign: 'center' }}>
+        <p className="tiny muted">Loading class details…</p>
+      </div>
+    )
+  }
 
   if (!cls) {
     return (
@@ -37,13 +93,11 @@ export default function ClassDetail({ classId }) {
     )
   }
 
-  const roster = studentsByClass(cls.id)
+  const roster = data.students.filter((student) => student.classId === cls.id)
   const riskCount = roster.filter((student) => student.risk === 'at_risk' || student.risk === 'critical').length
-  const trend = teacherTrend.map((point, index) => ({
-    ...point,
-    value: Math.max(70, Math.min(100, point.value + (cls.attendance - 92.4) + ((index % 3) - 1) * 0.4)),
-  }))
-  const classSchedule = timetable.filter((entry) => entry.classId === cls.id)
+  const trend = data.teacherTrend
+  const classSchedule = data.timetable.filter((entry) => entry.classId === cls.id)
+  const sessionHistory = data.sessionHistory.filter((session) => session.classId === cls.id)
 
   return (
     <>
@@ -55,7 +109,7 @@ export default function ClassDetail({ classId }) {
           <Button
             icon="edit"
             size="sm"
-            onClick={() => toast({ type: 'info', title: 'Edit class', text: 'Class settings opened in demo mode.' })}
+            onClick={() => toast({ type: 'info', title: 'Edit class', text: 'Class editing is not available here.' })}
           >
             Edit class
           </Button>
@@ -165,7 +219,7 @@ export default function ClassDetail({ classId }) {
               <div className="card__body">
                 <div className="donut-wrap" style={{ justifyContent: 'center' }}>
                   <Donut
-                    data={teacherDistribution}
+                    data={data.teacherDistribution}
                     size={140}
                     thickness={18}
                     centerValue={`${cls.attendance}%`}
@@ -173,7 +227,7 @@ export default function ClassDetail({ classId }) {
                   />
                 </div>
                 <div className="legend-list mt-16">
-                  {teacherDistribution.map((item) => (
+                  {data.teacherDistribution.map((item) => (
                     <div className="legend-row" key={item.label}>
                       <span className="legend-dot" style={{ background: item.color }} />
                       <span className="legend-row__label">{item.label}</span>
@@ -280,7 +334,7 @@ export default function ClassDetail({ classId }) {
           <div className="card__header card__header--bordered">
             <div>
               <h3 className="card__title">Class roster</h3>
-              <p className="card__sub">{roster.length} students · {cls.program ?? 'Computer Science'}</p>
+              <p className="card__sub">{roster.length} students · {cls.department}</p>
             </div>
             <Button
               size="sm"

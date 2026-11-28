@@ -3,50 +3,52 @@ import { Icon } from '../../components/Icons'
 import { Badge, Button, Progress, RateCell, useToast } from '../../components/ui'
 import { PageHeader } from '../../components/Layout'
 import { BarChart, ChartLegend, Donut, LineChart } from '../../components/Charts'
-import {
-  adminDistribution,
-  adminTrend,
-  atRiskStudents,
-  classReports,
-  departments,
-  kpis,
-  weeklyAttendance,
-} from '../../data/mockData'
+import { useAppData } from '../../lib/data'
 import { downloadCsv } from '../../lib/utils'
 import { cn } from '../../lib/utils'
 
-const reportCards = [
-  {
-    id: 'accreditation',
-    icon: 'shield',
-    tone: 'blue',
-    title: 'Accreditation report',
-    text: 'Institution-wide attendance evidence with department breakdowns and term comparisons.',
-    meta: 'PDF · 18 pages · Fall 2026',
-  },
-  {
-    id: 'department',
-    icon: 'building',
-    tone: 'green',
-    title: 'Department summary',
-    text: 'Attendance rates, session counts and at-risk populations for each department.',
-    meta: 'CSV · 6 departments · updated today',
-  },
-  {
-    id: 'risk',
-    icon: 'alertTriangle',
-    tone: 'red',
-    title: 'At-risk register',
-    text: 'Students below the institutional threshold, with advisor and intervention status.',
-    meta: 'CSV · 146 students · 75% threshold',
-  },
-]
-
 export default function AdminReports() {
   const toast = useToast()
-  const [term, setTerm] = useState('fall')
+  const { data, refresh } = useAppData()
+  const adminDistribution = data.teacherDistribution
+  const adminTrend = data.teacherTrend
+  const atRiskStudents = data.atRiskStudents
+  const classReports = data.classReports
+  const moduleReports = data.moduleReports || []
+  const teachers = data.teachers || []
+  const departments = data.departments
+  const kpis = data.kpis
+  const weeklyAttendance = data.weeklyAttendance
+  const institution = data.institution
+  const [term, setTerm] = useState('current')
   const [range, setRange] = useState('term')
   const [department, setDepartment] = useState('all')
+  const reportCards = [
+    {
+      id: 'accreditation',
+      icon: 'shield',
+      tone: 'blue',
+      title: 'Attendance summary',
+      text: 'Institution attendance rates and class-level session totals.',
+      meta: `CSV · ${classReports.length} classes`,
+    },
+    {
+      id: 'department',
+      icon: 'building',
+      tone: 'green',
+      title: 'Department summary',
+      text: 'Attendance rates and enrollment totals from the institution database.',
+      meta: `CSV · ${departments.length} departments`,
+    },
+    {
+      id: 'risk',
+      icon: 'alertTriangle',
+      tone: 'red',
+      title: 'At-risk register',
+      text: 'Students currently marked at risk in the institution database.',
+      meta: `CSV · ${atRiskStudents.length} students · ${institution.riskWarningPct}% threshold`,
+    },
+  ]
 
   const visibleDepartments = useMemo(
     () => (department === 'all' ? departments : departments.filter((item) => item.name === department)),
@@ -66,10 +68,26 @@ export default function AdminReports() {
   )
 
   const weightedRate = useMemo(() => {
-    if (visibleDepartments.length === 0) return 0
+    if (visibleDepartments.length === 0) return '—'
     const total = visibleDepartments.reduce((sum, item) => sum + item.rate * item.students, 0)
-    return (total / totals.students).toFixed(1)
+    return totals.students ? (total / totals.students).toFixed(1) : '—'
   }, [visibleDepartments, totals.students])
+  const sessionsHeld = classReports.reduce((sum, item) => sum + item.sessions, 0)
+  const attendanceRecords = kpis.attendanceRecords
+  const riskRate = totals.students
+    ? Math.round((atRiskStudents.length / totals.students) * 1000) / 10
+    : 0
+  const lowestAttendanceDay = weeklyAttendance
+    .map((item) => {
+      const total = item.present + item.late + item.absent
+      return {
+        ...item,
+        total,
+        rate: total ? Math.round(((item.present + item.late * 0.5) / total) * 100) : null,
+      }
+    })
+    .filter((item) => item.rate !== null)
+    .sort((a, b) => a.rate - b.rate)[0]
 
   const exportDepartmentReport = () => {
     downloadCsv(
@@ -80,7 +98,6 @@ export default function AdminReports() {
         Students: item.students,
         Classes: item.classes,
         'Attendance rate': `${item.rate}%`,
-        'Trend (pts)': item.trend,
         'At-risk students': Math.round((item.students * (100 - item.rate)) / 100),
       })),
     )
@@ -99,10 +116,9 @@ export default function AdminReports() {
         Late: item.late,
         Absent: item.absent,
         'Attendance rate': `${item.rate}%`,
-        Trend: `${item.trend > 0 ? '+' : ''}${item.trend} pts`,
       })),
     )
-    toast({ title: 'Class report exported', text: 'Attendance data for all demo classes downloaded.' })
+    toast({ title: 'Class report exported', text: `${classReports.length} class records downloaded.` })
   }
 
   const runReport = (id) => {
@@ -126,16 +142,17 @@ export default function AdminReports() {
       toast({ title: 'At-risk register exported', text: `${atRiskStudents.length} students downloaded.` })
       return
     }
-    toast({
-      type: 'info',
-      title: 'Generating accreditation report',
-      text: 'A formatted PDF with charts and appendices will download in a few seconds.',
-    })
+    exportClassReport()
   }
 
-  const termLabel = term === 'fall' ? 'Fall 2026' : term === 'spring' ? 'Spring 2026' : 'Fall 2025'
-  const rangeLabel =
-    range === 'term' ? 'Aug 31 – Dec 18, 2026' : range === 'month' ? 'Last 30 days' : 'Last 7 days'
+  const termLabel = institution.term
+  const formatDate = (value) => value
+    ? new Date(`${value}T00:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+    : ''
+  const termRange = institution.termStart && institution.termEnd
+    ? `${formatDate(institution.termStart)} – ${formatDate(institution.termEnd)}`
+    : institution.term
+  const rangeLabel = range === 'term' ? termRange : range === 'month' ? 'Last 30 days' : 'Last 7 days'
 
   return (
     <>
@@ -148,18 +165,8 @@ export default function AdminReports() {
             <Button icon="download" onClick={exportDepartmentReport}>
               Export CSV
             </Button>
-            <Button
-              variant="primary"
-              icon="fileText"
-              onClick={() =>
-                toast({
-                  type: 'info',
-                  title: 'Generating report package',
-                  text: 'The full institution report is being prepared for download.',
-                })
-              }
-            >
-              Download report
+            <Button variant="primary" icon="fileText" onClick={exportClassReport}>
+              Download CSV
             </Button>
           </>
         }
@@ -176,9 +183,7 @@ export default function AdminReports() {
           onChange={(event) => setTerm(event.target.value)}
           aria-label="Term"
         >
-          <option value="fall">Fall 2026</option>
-          <option value="spring">Spring 2026</option>
-          <option value="fall25">Fall 2025</option>
+          <option value="current">{institution.term}</option>
         </select>
         <select
           className="select select--sm"
@@ -207,13 +212,13 @@ export default function AdminReports() {
         </select>
         <span className="toolbar__spacer" />
         <span className="row tiny muted" style={{ gap: 5 }}>
-          <span className="status-dot" /> Data refreshed 4 min ago
+          <span className="status-dot" /> Database data
         </span>
         <Button
           size="sm"
           variant="ghost"
           icon="refresh"
-          onClick={() => toast({ title: 'Report refreshed', text: 'Latest attendance records loaded.' })}
+          onClick={() => void refresh()}
         >
           Refresh
         </Button>
@@ -226,12 +231,7 @@ export default function AdminReports() {
             {weightedRate}
             <span>%</span>
           </div>
-          <div className="kpi-cell__foot">
-            <span className="trend trend--up">
-              <Icon name="arrowUpRight" size={11} /> +1.6 pts
-            </span>{' '}
-            vs. last term
-          </div>
+          <div className="kpi-cell__foot">From completed attendance records</div>
         </div>
         <div className="kpi-cell">
           <div className="kpi-cell__label">Students</div>
@@ -240,22 +240,20 @@ export default function AdminReports() {
         </div>
         <div className="kpi-cell">
           <div className="kpi-cell__label">Sessions held</div>
-          <div className="kpi-cell__value">1,946</div>
-          <div className="kpi-cell__foot">31 cancelled · excluded</div>
+          <div className="kpi-cell__value">{sessionsHeld.toLocaleString()}</div>
+          <div className="kpi-cell__foot">Completed sessions</div>
         </div>
         <div className="kpi-cell">
           <div className="kpi-cell__label">At-risk students</div>
           <div className="kpi-cell__value" style={{ color: 'var(--red)' }}>
-            146
+            {atRiskStudents.length}
           </div>
-          <div className="kpi-cell__foot">6.0% of enrollment</div>
+          <div className="kpi-cell__foot">{riskRate}% of enrolled students</div>
         </div>
         <div className="kpi-cell">
-          <div className="kpi-cell__label">Data quality</div>
-          <div className="kpi-cell__value">
-            98.2<span>%</span>
-          </div>
-          <div className="kpi-cell__foot">complete attendance records</div>
+          <div className="kpi-cell__label">Attendance records</div>
+          <div className="kpi-cell__value">{attendanceRecords.toLocaleString()}</div>
+          <div className="kpi-cell__foot">Across completed sessions</div>
         </div>
       </div>
 
@@ -268,8 +266,8 @@ export default function AdminReports() {
                 {department === 'all' ? 'Institution-wide' : department} · {termLabel} · {rangeLabel}
               </p>
             </div>
-            <Badge tone="green" dot>
-              Above target
+            <Badge tone={Number(weightedRate) >= 90 ? 'green' : 'amber'} dot>
+              {weightedRate === '—' ? 'No attendance data' : Number(weightedRate) >= 90 ? 'At target' : 'Below target'}
             </Badge>
           </div>
           <div className="card__body" style={{ paddingTop: 12 }}>
@@ -286,7 +284,7 @@ export default function AdminReports() {
                 Institutional target
               </span>
             </span>
-            <span className="tiny muted">Excludes cancelled sessions and excused absences</span>
+            <span className="tiny muted">Weighted from present, late and absent records</span>
           </div>
         </section>
 
@@ -319,7 +317,7 @@ export default function AdminReports() {
             </div>
           </div>
           <div className="card__footer">
-            <span className="tiny muted">1,842 records sampled</span>
+            <span className="tiny muted">{attendanceRecords.toLocaleString()} attendance records</span>
             <a className="card-link" href="#/admin/monitoring">
               Live view <Icon name="arrowRight" size={12} />
             </a>
@@ -346,7 +344,6 @@ export default function AdminReports() {
                   <th>Students</th>
                   <th>Classes</th>
                   <th>Attendance</th>
-                  <th>Trend</th>
                   <th>Status</th>
                 </tr>
               </thead>
@@ -364,12 +361,6 @@ export default function AdminReports() {
                     <td>{item.classes}</td>
                     <td>
                       <RateCell value={item.rate} />
-                    </td>
-                    <td>
-                      <span className={item.trend >= 0 ? 'trend trend--up' : 'trend trend--down'}>
-                        <Icon name={item.trend >= 0 ? 'arrowUpRight' : 'arrowDownRight'} size={12} />
-                        {Math.abs(item.trend)} pts
-                      </span>
                     </td>
                     <td>
                       <Badge tone={item.rate >= 90 ? 'green' : item.rate >= 85 ? 'amber' : 'red'} dot>
@@ -408,9 +399,10 @@ export default function AdminReports() {
             <BarChart data={weeklyAttendance} height={230} />
           </div>
           <div className="card__footer">
-            <span className="tiny muted">Friday sessions average 8% lower turnout.</span>
-            <span className="trend trend--down">
-              <Icon name="arrowDownRight" size={11} /> Fri
+            <span className="tiny muted">
+              {lowestAttendanceDay
+                ? `${lowestAttendanceDay.label} has the lowest recorded rate (${lowestAttendanceDay.rate}%).`
+                : 'No completed attendance records for this week.'}
             </span>
           </div>
         </section>
@@ -421,18 +413,15 @@ export default function AdminReports() {
           <div className="card__body">
             <div className="row row--between">
               <div className="mini-label">At-risk population</div>
-              <Badge tone="red">6.0%</Badge>
+              <Badge tone="red">{riskRate}%</Badge>
             </div>
             <div className="stat-card__value mt-8">
-              146 <span>students</span>
+              {atRiskStudents.length} <span>students</span>
             </div>
-            <div className="tiny muted mt-4">Down 15% from last term (172)</div>
-            <Progress value={6} tone="red" className="mt-12" />
+            <div className="tiny muted mt-4">Current institutional risk threshold: {institution.riskWarningPct}%</div>
+            <Progress value={riskRate} tone="red" className="mt-12" />
             <div className="row row--between mt-8">
-              <span className="tiny muted">Threshold 75%</span>
-              <span className="trend trend--up">
-                <Icon name="arrowDownRight" size={11} /> 26 resolved
-              </span>
+              <span className="tiny muted">Based on student risk levels</span>
             </div>
           </div>
         </section>
@@ -440,48 +429,29 @@ export default function AdminReports() {
         <section className="card">
           <div className="card__body">
             <div className="row row--between">
-              <div className="mini-label">QR check-in success</div>
-              <Icon name="qr" size={15} className="muted" />
+              <div className="mini-label">Live sessions</div>
+              <Icon name="activity" size={15} className="muted" />
             </div>
             <div className="stat-card__value mt-8">
-              96.4 <span>%</span>
+              {kpis.liveNow}
             </div>
-            <div className="tiny muted mt-4">2.1% invalid · 1.5% expired</div>
-            <Progress value={96.4} tone="green" className="mt-12" />
-            <div className="row row--between mt-8">
-              <span className="tiny muted">1.8s average check-in</span>
-              <span className="trend trend--up">
-                <Icon name="arrowUpRight" size={11} /> 0.4s
-              </span>
-            </div>
+            <div className="tiny muted mt-4">Currently active in the database</div>
+            <Progress value={kpis.liveNow ? 100 : 0} tone="green" className="mt-12" />
+            <div className="row row--between mt-8"><span className="tiny muted">{kpis.checkinsToday} check-ins recorded today</span></div>
           </div>
         </section>
 
         <section className="card">
           <div className="card__body">
             <div className="row row--between">
-              <div className="mini-label">Sessions missing attendance</div>
-              <Badge tone="amber">Review</Badge>
+              <div className="mini-label">Completed sessions</div>
+              <Badge tone="slate">Database</Badge>
             </div>
             <div className="stat-card__value mt-8">
-              23 <span>sessions</span>
+              {sessionsHeld.toLocaleString()} <span>sessions</span>
             </div>
-            <div className="tiny muted mt-4">1.2% of all sessions this term</div>
-            <div className="row mt-12" style={{ gap: 6, flexWrap: 'wrap' }}>
-              <Badge tone="slate">12 pending</Badge>
-              <Badge tone="slate">8 unsubmitted</Badge>
-              <Badge tone="slate">3 flagged</Badge>
-            </div>
-            <button
-              type="button"
-              className="card-link mt-12"
-              style={{ border: 0, background: 'none', padding: 0 }}
-              onClick={() =>
-                toast({ type: 'info', title: 'Follow-up queue', text: '23 sessions added to the attendance follow-up queue.' })
-              }
-            >
-              Open follow-up queue <Icon name="arrowRight" size={12} />
-            </button>
+            <div className="tiny muted mt-4">Across institution classes</div>
+            <Progress value={sessionsHeld ? 100 : 0} tone="blue" className="mt-12" />
           </div>
         </section>
       </div>
@@ -492,9 +462,7 @@ export default function AdminReports() {
             <h3 className="card__title">Export center</h3>
             <p className="card__sub">Accreditation and compliance packages</p>
           </div>
-          <Badge tone="green" dot>
-            SOC 2 Type II
-          </Badge>
+          <Badge tone="slate">Database exports</Badge>
         </div>
         <div className="card__body">
           <div className="grid grid-3" style={{ gap: 12 }}>
@@ -530,8 +498,7 @@ export default function AdminReports() {
           <div className="info-banner mt-16">
             <Icon name="shield" size={15} className="info-banner__icon" />
             <span>
-              <strong>Audit trail:</strong> every export is logged with the requesting administrator,
-              timestamp and report parameters. Reports reflect data as of {termLabel} · {rangeLabel}.
+              <strong>Data source:</strong> report values are loaded from your institution database for {termLabel} · {rangeLabel}.
             </span>
           </div>
         </div>
@@ -541,7 +508,7 @@ export default function AdminReports() {
         <div className="card__header card__header--bordered">
           <div>
             <h3 className="card__title">Class-level detail</h3>
-            <p className="card__sub">Demo classes · {termLabel}</p>
+            <p className="card__sub">Classes in the database · {termLabel}</p>
           </div>
           <Button size="sm" icon="download" onClick={exportClassReport}>
             Export table
@@ -558,7 +525,6 @@ export default function AdminReports() {
                 <th>Late</th>
                 <th>Absent</th>
                 <th>Attendance</th>
-                <th>Trend</th>
               </tr>
             </thead>
             <tbody>
@@ -576,22 +542,157 @@ export default function AdminReports() {
                   <td>
                     <RateCell value={item.rate} />
                   </td>
-                  <td>
-                    <span className={item.trend >= 0 ? 'trend trend--up' : 'trend trend--down'}>
-                      <Icon name={item.trend >= 0 ? 'arrowUpRight' : 'arrowDownRight'} size={12} />
-                      {Math.abs(item.trend)} pts
-                    </span>
-                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
         <div className="table-footer">
-          <span>{classReports.length} classes · 81 sessions · 3,038 records</span>
+          <span>{classReports.length} classes · {sessionsHeld} sessions · {attendanceRecords} records</span>
           <span className="tiny muted">Cancelled sessions and excused absences excluded from rate</span>
         </div>
       </section>
+
+      {/* Global Teacher Reports */}
+      <section className="card mt-20">
+        <div className="card__header card__header--bordered">
+          <div>
+            <h3 className="card__title">Teacher performance & attendance reports</h3>
+            <p className="card__sub">Institutional overview of instructor classes, active students, and overall attendance</p>
+          </div>
+          <Button
+            size="sm"
+            icon="download"
+            onClick={() => {
+              downloadCsv(
+                'classtrack-teacher-performance.csv',
+                teachers.map((t) => ({
+                  Teacher: t.name,
+                  Email: t.email,
+                  Department: t.department,
+                  Classes: t.classes,
+                  Students: t.students,
+                  'Attendance rate': t.rate != null ? `${t.rate}%` : 'N/A',
+                  Status: t.status,
+                })),
+              )
+              toast({ title: 'Teacher performance exported', text: `${teachers.length} instructor rows downloaded.` })
+            }}
+          >
+            Export teachers
+          </Button>
+        </div>
+        <div className="table-wrap">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Teacher</th>
+                <th>Department</th>
+                <th>Assigned Classes</th>
+                <th>Enrolled Students</th>
+                <th>Overall Attendance</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {teachers.map((t) => (
+                <tr key={t.id}>
+                  <td>
+                    <div className="row" style={{ gap: 8 }}>
+                      <div
+                        className="avatar avatar--sm"
+                        style={{ background: t.color, color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                      >
+                        {t.initials}
+                      </div>
+                      <div>
+                        <div className="cell-strong">{t.name}</div>
+                        <div className="cell-muted">{t.email}</div>
+                      </div>
+                    </div>
+                  </td>
+                  <td>{t.department}</td>
+                  <td>{t.classes} classes</td>
+                  <td>{t.students} students</td>
+                  <td>
+                    <RateCell value={t.rate} />
+                  </td>
+                  <td>
+                    <Badge tone={t.status === 'active' ? 'green' : t.status === 'watch' ? 'amber' : 'slate'} dot>
+                      {t.status === 'active' ? 'Active' : t.status === 'watch' ? 'Monitor' : t.status}
+                    </Badge>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Institutional Module Statistics */}
+      {moduleReports.length > 0 && (
+        <section className="card mt-20">
+          <div className="card__header card__header--bordered">
+            <div>
+              <h3 className="card__title">Institution module statistics</h3>
+              <p className="card__sub">Course module breakdown across all degree tracks and departments</p>
+            </div>
+            <Button
+              size="sm"
+              icon="download"
+              onClick={() => {
+                downloadCsv(
+                  'classtrack-modules.csv',
+                  moduleReports.map((m) => ({
+                    Module: m.code,
+                    Title: m.title,
+                    Credits: m.credits,
+                    Hours: m.hoursTotal,
+                    Teacher: m.teacher,
+                    Classes: m.classesCount,
+                    Sessions: m.sessionsCount,
+                    'Attendance rate': m.rate != null ? `${m.rate}%` : 'N/A',
+                  })),
+                )
+                toast({ title: 'Module report exported' })
+              }}
+            >
+              Export modules
+            </Button>
+          </div>
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Module</th>
+                  <th>Lead Teacher</th>
+                  <th>Credits</th>
+                  <th>Hours</th>
+                  <th>Classes</th>
+                  <th>Sessions</th>
+                  <th>Attendance Rate</th>
+                </tr>
+              </thead>
+              <tbody>
+                {moduleReports.map((m) => (
+                  <tr key={m.id}>
+                    <td>
+                      <div className="cell-strong">{m.code}</div>
+                      <div className="cell-muted">{m.title}</div>
+                    </td>
+                    <td>{m.teacher}</td>
+                    <td>{m.credits} cr</td>
+                    <td>{m.hoursTotal}h</td>
+                    <td>{m.classesCount}</td>
+                    <td>{m.sessionsCount}</td>
+                    <td><RateCell value={m.rate} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
     </>
   )
 }

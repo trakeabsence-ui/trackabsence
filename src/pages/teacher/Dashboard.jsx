@@ -12,42 +12,78 @@ import {
 import { PageHeader } from '../../components/Layout'
 import { navigate } from '../../lib/navigation'
 import { Donut, LineChart, ProgressRing } from '../../components/Charts'
-import {
-  atRiskStudents,
-  currentSession,
-  currentUser,
-  students,
-  teacherDistribution,
-  teacherTrend,
-  todaySchedule,
-} from '../../data/mockData'
-import { formatPct, rateTone } from '../../lib/utils'
-
-const classStudents = students.filter((student) => student.classId === 'cs301')
+import { useAppData } from '../../lib/data'
+import { downloadCsv, formatPct, rateTone } from '../../lib/utils'
 
 export default function TeacherDashboard() {
   const toast = useToast()
+  const { data } = useAppData()
+  const { atRiskStudents, currentUser, teacherDistribution, teacherTrend, todaySchedule, weeklyAttendance, kpis, classReports, classes } = data
+  const now = new Date()
+  const todayLabel = now.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })
+  const trendChange = teacherTrend.length > 1
+    ? Math.round((teacherTrend[teacherTrend.length - 1].value - teacherTrend[0].value) * 10) / 10
+    : null
+  const nextSession = todaySchedule.find((item) => new Date(item.startsAt) > now)
+  const minutesUntilNext = nextSession ? Math.ceil((new Date(nextSession.startsAt) - now) / 60000) : 0
+  const lowAttendanceDay = weeklyAttendance
+    .map((item) => {
+      const total = item.present + item.late + item.absent
+      return {
+        ...item,
+        total,
+        rate: total ? Math.round(((item.present + item.late * 0.5) / total) * 100) : null,
+      }
+    })
+    .filter((item) => item.rate !== null)
+    .sort((a, b) => a.rate - b.rate)[0]
+  const currentSession = data.currentSession ?? {
+    id: '',
+    classId: null,
+    code: '—',
+    title: 'No live session',
+    date: '—',
+    start: '—',
+    end: '—',
+    room: '—',
+    status: 'scheduled',
+    present: 0,
+    late: 0,
+    absent: 0,
+    expected: 0,
+    elapsed: '',
+    remaining: '',
+  }
+  const classStudents = data.students.filter((student) => student.classId === currentSession.classId)
   const checkedIn = currentSession.present + currentSession.late
-  const progress = Math.round((checkedIn / currentSession.expected) * 100)
+  const progress = currentSession.expected ? Math.round((checkedIn / currentSession.expected) * 100) : 0
+  const exportDay = () => {
+    const sessionIds = new Set(todaySchedule.map((session) => session.id))
+    const studentsById = new Map(data.students.map((student) => [student.id, student]))
+    const rows = data.raw.attendance
+      .filter((row) => sessionIds.has(row.session_id))
+      .map((row) => ({
+        Student: studentsById.get(row.student_id)?.name ?? row.student_id,
+        Status: row.status,
+        'Marked at': row.marked_at,
+      }))
+    if (rows.length === 0) {
+      toast({ type: 'info', title: 'No attendance records', text: 'There are no recorded check-ins for today yet.' })
+      return
+    }
+    downloadCsv(`attendance-${new Date().toISOString().slice(0, 10)}.csv`, rows)
+    toast({ title: 'Daily summary exported', text: `${rows.length} attendance records downloaded.` })
+  }
 
   return (
     <>
       <PageHeader
-        eyebrow="Thursday, November 26 · Week 13"
+        eyebrow={`${todayLabel} · ${data.institution.term}`}
         title={`Good morning, ${currentUser.firstName}`}
-        subtitle="CS-301 is live and 33 of 42 students have checked in. You have one more session today at 16:00."
+        subtitle={`${currentSession.id ? `${currentSession.code} ${currentSession.status === 'live' ? 'is live' : 'is next'} · ${checkedIn} of ${currentSession.expected} checked in. ` : ''}${todaySchedule.length} session(s) on your schedule today.`}
         actions={
           <>
-            <Button
-              icon="download"
-              onClick={() =>
-                toast({
-                  type: 'info',
-                  title: 'Daily summary exported',
-                  text: 'The attendance summary for November 26 is downloading.',
-                })
-              }
-            >
+            <Button icon="download" onClick={exportDay}>
               Export day
             </Button>
             <Button variant="primary" icon="qr" onClick={() => navigate('/teacher/attendance')}>
@@ -60,14 +96,14 @@ export default function TeacherDashboard() {
       <section className="hero-session">
         <div className="hero-session__main">
           <div className="hero-session__kicker">
-            <span className="live-badge">Live now</span>
+            <span className="live-badge">{currentSession.status === 'live' ? 'Live now' : currentSession.id ? 'Upcoming' : 'No session'}</span>
             <span className="hero-session__code">{currentSession.code}</span>
             <span style={{ color: '#64748B', fontSize: 11 }}>·</span>
             <span style={{ color: '#94A3B8', fontSize: 11.5 }}>
               {currentSession.date} · {currentSession.start}–{currentSession.end}
             </span>
           </div>
-          <h2>{currentSession.title}</h2>
+          <h2>{currentSession.id ? currentSession.title : 'No session scheduled'}</h2>
           <div className="hero-session__meta">
             <span>
               <Icon name="mapPin" size={13} /> Room {currentSession.room}
@@ -113,29 +149,25 @@ export default function TeacherDashboard() {
       <div className="grid grid-4 mt-20">
         <StatCard
           label="Total students"
-          value="180"
+          value={kpis.teacherStudents}
           icon="users"
           tone="blue"
-          trend="+12"
-          trendTone="up"
-          sub="across 5 classes"
+          sub={`across ${classes.length} classes`}
         />
         <StatCard
           label="Average attendance"
-          value="92.4"
+          value={kpis.teacherAvg}
           suffix="%"
           icon="chart"
           tone="green"
-          trend="+2.1 pts"
-          trendTone="up"
-          sub="vs. October"
+          sub="live weighted average"
         />
         <StatCard
           label="Sessions this week"
-          value="9"
+          value={kpis.sessionsWeek}
           icon="calendar"
           tone="purple"
-          sub="13.5 teaching hours"
+          sub="scheduled in the last 7 days"
         />
         <StatCard
           label="At-risk students"
@@ -173,10 +205,14 @@ export default function TeacherDashboard() {
                 Target 90%
               </span>
             </span>
-            <span className="trend trend--up">
-              <Icon name="arrowUpRight" size={13} />
-              2.1 pts
-            </span>
+            {trendChange === null ? (
+              <span className="tiny muted">Not enough trend data</span>
+            ) : (
+              <span className={`trend ${trendChange >= 0 ? 'trend--up' : 'trend--down'}`}>
+                <Icon name={trendChange >= 0 ? 'arrowUpRight' : 'arrowDownRight'} size={13} />
+                {Math.abs(trendChange)} pts
+              </span>
+            )}
           </div>
         </section>
 
@@ -184,13 +220,19 @@ export default function TeacherDashboard() {
           <div className="card__header">
             <div>
               <h3 className="card__title">Status breakdown</h3>
-              <p className="card__sub">This term · 1,842 records</p>
+              <p className="card__sub">{data.institution.term} · {kpis.attendanceRecords.toLocaleString()} records</p>
             </div>
             <Icon name="pieChart" size={17} className="muted" />
           </div>
           <div className="card__body">
             <div className="donut-wrap">
-              <Donut data={teacherDistribution} size={152} thickness={19} centerValue="92.4%" centerLabel="Attendance" />
+              <Donut
+                data={teacherDistribution}
+                size={152}
+                thickness={19}
+                centerValue={kpis.teacherAttendanceRate === null ? '—' : `${kpis.teacherAttendanceRate}%`}
+                centerLabel="Attendance"
+              />
               <div className="legend-list">
                 {teacherDistribution.map((item) => (
                   <div className="legend-row" key={item.label}>
@@ -203,20 +245,15 @@ export default function TeacherDashboard() {
             </div>
 
             <div className="divider mt-16 mb-12" />
-            <div className="mini-label">Top absence reasons</div>
+            <div className="mini-label">Status share</div>
             <div className="stack" style={{ gap: 8, marginTop: 9 }}>
-              {[
-                ['Medical appointment', 38],
-                ['Family emergency', 24],
-                ['Academic conflict', 21],
-                ['Unexcused', 17],
-              ].map(([reason, share]) => (
-                <div className="row row--between" key={reason}>
-                  <span className="tiny muted">{reason}</span>
+              {teacherDistribution.map((item) => (
+                <div className="row row--between" key={item.label}>
+                  <span className="tiny muted">{item.label}</span>
                   <span className="row" style={{ gap: 8 }}>
-                    <Progress value={share} tone="amber" style={{ width: 64 }} />
+                    <Progress value={item.value} tone="amber" style={{ width: 64 }} />
                     <span className="tiny strong" style={{ width: 28, textAlign: 'right' }}>
-                      {share}%
+                      {item.value}%
                     </span>
                   </span>
                 </div>
@@ -237,7 +274,7 @@ export default function TeacherDashboard() {
           <div className="card__header card__header--bordered">
             <div>
               <h3 className="card__title">Today&apos;s schedule</h3>
-              <p className="card__sub">Thursday, November 26 · 2 classes, 1 meeting</p>
+              <p className="card__sub">{todayLabel} · {todaySchedule.length} session(s)</p>
             </div>
             <Button variant="ghost" size="sm" iconRight="arrowRight" onClick={() => navigate('/teacher/timetable')}>
               Timetable
@@ -273,6 +310,8 @@ export default function TeacherDashboard() {
                     <span className="live-badge live-badge--light">Live</span>
                   ) : item.status === 'meeting' ? (
                     <Badge tone="slate">Meeting</Badge>
+                  ) : item.status === 'completed' ? (
+                    <Badge tone="slate">Completed</Badge>
                   ) : (
                     <Badge tone="blue">Upcoming</Badge>
                   )}
@@ -282,7 +321,10 @@ export default function TeacherDashboard() {
           </div>
           <div className="card__footer">
             <span className="tiny muted">
-              <Icon name="clock" size={12} className="inline-icon" /> Next session starts in 6h 18m
+              <Icon name="clock" size={12} className="inline-icon" />{' '}
+              {nextSession
+                ? `Next session starts in ${Math.floor(minutesUntilNext / 60)}h ${minutesUntilNext % 60}m`
+                : 'No upcoming sessions today'}
             </span>
             <a className="card-link" href="#/teacher/attendance">
               Open attendance <Icon name="arrowRight" size={12} />
@@ -294,7 +336,7 @@ export default function TeacherDashboard() {
           <div className="card__header card__header--bordered">
             <div>
               <h3 className="card__title">Students needing attention</h3>
-              <p className="card__sub">Below 75% attendance</p>
+              <p className="card__sub">Below {data.institution.riskWarningPct}% attendance</p>
             </div>
             <Badge tone="red">{atRiskStudents.length}</Badge>
           </div>
@@ -346,13 +388,7 @@ export default function TeacherDashboard() {
                 </tr>
               </thead>
               <tbody>
-                {[
-                  { code: 'CS-301', title: 'Advanced Data Structures', students: 42, rate: 92.4 },
-                  { code: 'CS-305', title: 'Database Systems', students: 38, rate: 88.1 },
-                  { code: 'CS-410', title: 'Human-Computer Interaction', students: 31, rate: 95.2 },
-                  { code: 'CS-220', title: 'Web Engineering', students: 45, rate: 84.7 },
-                  { code: 'CS-499', title: 'Capstone Project', students: 24, rate: 90.3 },
-                ].map((item) => (
+                {classReports.map((item) => (
                   <tr key={item.code}>
                     <td>
                       <div className="cell-strong">{item.code}</div>
@@ -411,8 +447,10 @@ export default function TeacherDashboard() {
             <div className="info-banner mt-16">
               <Icon name="sparkles" size={15} className="info-banner__icon" />
               <span>
-                <strong>Insight:</strong> Friday CS-220 sessions average 8% lower attendance. Consider
-                a short recap at the start.
+                <strong>Insight:</strong>{' '}
+                {lowAttendanceDay
+                  ? `${lowAttendanceDay.label} has the lowest recorded attendance (${lowAttendanceDay.rate}%).`
+                  : 'Attendance insights will appear after sessions have recorded attendance.'}
               </span>
             </div>
           </div>

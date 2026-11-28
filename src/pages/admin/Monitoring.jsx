@@ -12,24 +12,16 @@ import {
   useToast,
 } from '../../components/ui'
 import { PageHeader } from '../../components/Layout'
-import {
-  alerts,
-  checkinFeed,
-  departments,
-  heatmap,
-  kpis,
-  liveSessions as seedSessions,
-} from '../../data/mockData'
+import { useAppData } from '../../lib/data'
 import { downloadCsv } from '../../lib/utils'
 import { cn } from '../../lib/utils'
+import { supabase } from '../../lib/supabase'
 
 const severity = {
   high: { tone: 'red', icon: 'alertTriangle', bg: '#FEF2F2', color: '#DC2626', label: 'High' },
   medium: { tone: 'amber', icon: 'alertCircle', bg: '#FFFBEB', color: '#D97706', label: 'Medium' },
   low: { tone: 'blue', icon: 'info', bg: '#EFF6FF', color: '#2563EB', label: 'Low' },
 }
-
-const departmentColor = Object.fromEntries(departments.map((item) => [item.name, item.color]))
 
 function heatColor(value) {
   if (value >= 94) return { background: '#1E40AF', color: '#DBEAFE' }
@@ -40,45 +32,31 @@ function heatColor(value) {
   return { background: '#FEE2E2', color: '#991B1B' }
 }
 
-const activity = [
-  ...checkinFeed.slice(0, 4).map((entry) => ({
-    id: `check-${entry.name}`,
-    icon: 'checkCircle',
-    color: entry.late ? '#D97706' : '#16A34A',
-    bg: entry.late ? '#FFFBEB' : '#F0FDF4',
-    title: `${entry.name} checked in`,
-    text: `CS-301 · Advanced Data Structures · ${entry.late ? 'marked late' : 'on time'}`,
-    time: entry.time,
-  })),
-  {
-    id: 'qr-rotate',
-    icon: 'qr',
-    color: '#2563EB',
-    bg: '#EFF6FF',
-    title: 'QR token rotated',
-    text: 'CS-301 · new token issued, previous token invalidated',
-    time: '09:41',
-  },
-  {
-    id: 'session-start',
-    icon: 'play',
-    color: '#7C3AED',
-    bg: '#F5F3FF',
-    title: 'Session opened',
-    text: 'MTH-204 · Linear Algebra II · Leila Mansour',
-    time: '09:00',
-  },
-]
-
 export default function AdminMonitoring() {
   const toast = useToast()
-  const [sessions, setSessions] = useState(seedSessions)
+  const { data, refresh } = useAppData()
+  const alerts = data.alerts
+  const checkinFeed = data.checkinFeed
+  const departments = data.departments
+  const heatmap = data.heatmap
+  const kpis = data.kpis
+  const departmentColor = Object.fromEntries(departments.map((item) => [item.name, item.color]))
+  const activity = [
+    ...checkinFeed.slice(0, 4).map((entry) => ({
+      id: `check-${entry.name}`,
+      icon: 'checkCircle',
+      color: entry.late ? '#D97706' : '#16A34A',
+      bg: entry.late ? '#FFFBEB' : '#F0FDF4',
+      title: `${entry.name} checked in`,
+      text: entry.late ? 'Marked late' : 'Checked in on time',
+      time: entry.time,
+    })),
+  ]
+  const sessions = data.liveSessions
   const [query, setQuery] = useState('')
   const [department, setDepartment] = useState('all')
   const [qrFilter, setQrFilter] = useState('all')
   const [selected, setSelected] = useState(null)
-  const [acknowledged, setAcknowledged] = useState([])
-
   const filtered = useMemo(
     () =>
       sessions
@@ -92,15 +70,18 @@ export default function AdminMonitoring() {
     [sessions, department, qrFilter, query],
   )
 
-  const toggleQr = (id) => {
-    setSessions((current) =>
-      current.map((session) => (session.id === id ? { ...session, qr: !session.qr } : session)),
-    )
+  const toggleQr = async (id) => {
     const session = sessions.find((item) => item.id === id)
-    toast({
-      title: session.qr ? 'QR check-in paused' : 'QR check-in resumed',
-      text: `${session.code} · ${session.teacher}`,
-    })
+    if (!session) return
+    const enabled = !session.qr
+    const { error } = await supabase.from('sessions').update({ qr_enabled: enabled }).eq('id', id)
+    if (error) {
+      toast({ type: 'error', title: 'Could not update QR check-in', text: error.message })
+      return
+    }
+    setSelected((current) => current?.id === id ? { ...current, qr: enabled } : current)
+    await refresh()
+    toast({ title: enabled ? 'QR check-in resumed' : 'QR check-in paused', text: `${session.code} · ${session.teacher}` })
   }
 
   const exportLog = () => {
@@ -114,14 +95,41 @@ export default function AdminMonitoring() {
         Room: session.room,
         Time: session.time,
         'Checked in': `${session.checked}/${session.expected}`,
-        'Check-in rate': `${Math.round((session.checked / session.expected) * 100)}%`,
+        'Check-in rate': `${session.expected ? Math.round((session.checked / session.expected) * 100) : 0}%`,
         QR: session.qr ? 'On' : 'Off',
       })),
     )
     toast({ title: 'Monitoring snapshot exported', text: `${filtered.length} live sessions downloaded.` })
   }
 
-  const openAlerts = alerts.filter((alert) => !acknowledged.includes(alert.id))
+  const openAlerts = alerts.filter((alert) => alert.unread)
+
+  const acknowledgeAlert = async (alertId) => {
+    const { error } = await supabase
+      .from('notifications')
+      .update({ read_at: new Date().toISOString() })
+      .eq('id', alertId)
+    if (error) {
+      toast({ type: 'error', title: 'Could not acknowledge alert', text: error.message })
+      return
+    }
+    await refresh()
+  }
+
+  const acknowledgeAll = async () => {
+    const ids = openAlerts.map((alert) => alert.id)
+    if (ids.length === 0) return
+    const { error } = await supabase
+      .from('notifications')
+      .update({ read_at: new Date().toISOString() })
+      .in('id', ids)
+    if (error) {
+      toast({ type: 'error', title: 'Could not acknowledge alerts', text: error.message })
+      return
+    }
+    await refresh()
+    toast({ title: 'Alerts acknowledged', text: `${ids.length} alerts marked as read.` })
+  }
 
   return (
     <>
@@ -137,7 +145,7 @@ export default function AdminMonitoring() {
             <Button
               variant="primary"
               icon="refresh"
-              onClick={() => toast({ title: 'Monitoring refreshed', text: 'Live data synced a moment ago.' })}
+              onClick={() => void refresh()}
             >
               Refresh
             </Button>
@@ -154,38 +162,29 @@ export default function AdminMonitoring() {
             Sessions now
           </div>
           <div className="kpi-cell__value">{kpis.liveNow}</div>
-          <div className="kpi-cell__foot">across 6 departments</div>
+          <div className="kpi-cell__foot">across {departments.length} departments</div>
         </div>
         <div className="kpi-cell">
           <div className="kpi-cell__label">Check-ins today</div>
           <div className="kpi-cell__value">{kpis.checkinsToday.toLocaleString()}</div>
-          <div className="kpi-cell__foot">
-            <span className="trend trend--up">
-              <Icon name="arrowUpRight" size={11} /> 8.2%
-            </span>{' '}
-            vs. last Thursday
-          </div>
+          <div className="kpi-cell__foot">Recorded for today</div>
         </div>
         <div className="kpi-cell">
-          <div className="kpi-cell__label">QR success rate</div>
-          <div className="kpi-cell__value">
-            96.4<span>%</span>
-          </div>
-          <div className="kpi-cell__foot">2.1% invalid or expired</div>
+          <div className="kpi-cell__label">QR enabled</div>
+          <div className="kpi-cell__value">{sessions.filter((session) => session.qr).length}</div>
+          <div className="kpi-cell__foot">Of {sessions.length} live sessions</div>
         </div>
         <div className="kpi-cell">
-          <div className="kpi-cell__label">Average check-in</div>
-          <div className="kpi-cell__value">
-            1.8<span>s</span>
-          </div>
-          <div className="kpi-cell__foot">from scan to confirmation</div>
+          <div className="kpi-cell__label">Departments</div>
+          <div className="kpi-cell__value">{departments.length}</div>
+          <div className="kpi-cell__foot">With database records</div>
         </div>
         <div className="kpi-cell">
           <div className="kpi-cell__label">Open alerts</div>
           <div className="kpi-cell__value" style={{ color: 'var(--red)' }}>
             {openAlerts.length}
           </div>
-          <div className="kpi-cell__foot">2 high priority</div>
+          <div className="kpi-cell__foot">{openAlerts.filter((alert) => alert.severity === 'high').length} high priority</div>
         </div>
       </div>
 
@@ -327,34 +326,9 @@ export default function AdminMonitoring() {
                             </MenuItem>
                             <MenuItem
                               icon="qr"
-                              onClick={() => {
-                                setSelected(session)
-                                toast({ type: 'info', title: 'QR controls', text: 'Use the session panel to pause or resume check-in.' })
-                              }}
+                              onClick={() => setSelected(session)}
                             >
                               QR controls
-                            </MenuItem>
-                            <MenuItem
-                              icon="mail"
-                              onClick={() =>
-                                toast({ title: 'Teacher notified', text: `${session.teacher} received a check-in summary.` })
-                              }
-                            >
-                              Notify teacher
-                            </MenuItem>
-                            <div className="menu-sep" />
-                            <MenuItem
-                              icon="alertTriangle"
-                              danger
-                              onClick={() =>
-                                toast({
-                                  type: 'error',
-                                  title: 'Flag raised',
-                                  text: `${session.code} was flagged for the academic operations review queue.`,
-                                })
-                              }
-                            >
-                              Flag session
                             </MenuItem>
                           </Dropdown>
                         </div>
@@ -414,7 +388,7 @@ export default function AdminMonitoring() {
                           type="button"
                           className="card-link"
                           style={{ border: 0, background: 'none', fontSize: 10.5 }}
-                          onClick={() => setAcknowledged((current) => [...current, alert.id])}
+                          onClick={() => void acknowledgeAlert(alert.id)}
                         >
                           Acknowledge
                         </button>
@@ -435,15 +409,12 @@ export default function AdminMonitoring() {
             </div>
           </div>
           <div className="card__footer">
-            <span className="tiny muted">{acknowledged.length} acknowledged</span>
+            <span className="tiny muted">{openAlerts.length} unread</span>
             <button
               type="button"
               className="card-link"
               style={{ border: 0, background: 'none' }}
-              onClick={() => {
-                setAcknowledged(alerts.map((alert) => alert.id))
-                toast({ title: 'All alerts acknowledged' })
-              }}
+              onClick={() => void acknowledgeAll()}
             >
               Acknowledge all
             </button>
@@ -503,15 +474,7 @@ export default function AdminMonitoring() {
             </div>
           </div>
           <div className="card__footer">
-            <span className="tiny muted">Evening slots consistently underperform.</span>
-            <button
-              type="button"
-              className="card-link"
-              style={{ border: 0, background: 'none' }}
-              onClick={() => toast({ type: 'info', title: 'Pattern flagged', text: 'Scheduling review added to the operations queue.' })}
-            >
-              Flag pattern <Icon name="arrowRight" size={12} />
-            </button>
+            <span className="tiny muted">Attendance rates by weekday and session time, from completed sessions.</span>
           </div>
         </section>
 
@@ -519,7 +482,7 @@ export default function AdminMonitoring() {
           <div className="card__header card__header--bordered">
             <div>
               <h3 className="card__title">Check-in activity</h3>
-              <p className="card__sub">Latest events across live sessions</p>
+              <p className="card__sub">Latest check-ins for the current session</p>
             </div>
             <span className="live-badge live-badge--light" style={{ height: 19, fontSize: 9 }}>
               Live
@@ -558,23 +521,7 @@ export default function AdminMonitoring() {
         title={selected ? `${selected.code} · Live session` : 'Live session'}
         subtitle={selected ? `${selected.title} · ${selected.time} · Room ${selected.room}` : ''}
         icon="activity"
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setSelected(null)}>
-              Close
-            </Button>
-            <Button
-              variant="primary"
-              icon="mail"
-              onClick={() => {
-                toast({ title: 'Summary sent', text: `${selected?.teacher} received the live attendance summary.` })
-                setSelected(null)
-              }}
-            >
-              Send summary
-            </Button>
-          </>
-        }
+        footer={<Button variant="ghost" onClick={() => setSelected(null)}>Close</Button>}
       >
         {selected && (
           <div className="stack" style={{ gap: 14 }}>
@@ -594,7 +541,7 @@ export default function AdminMonitoring() {
             <div className="grid grid-3" style={{ gap: 10 }}>
               {[
                 ['Checked in', `${selected.checked}/${selected.expected}`],
-                ['Rate', `${Math.round((selected.checked / selected.expected) * 100)}%`],
+                ['Rate', `${selected.expected ? Math.round((selected.checked / selected.expected) * 100) : 0}%`],
                 ['Room', selected.room],
               ].map(([label, value]) => (
                 <div className="card" key={label} style={{ padding: 12, boxShadow: 'none' }}>
@@ -614,7 +561,7 @@ export default function AdminMonitoring() {
                 </span>
               </div>
               <Progress
-                value={(selected.checked / selected.expected) * 100}
+                value={selected.expected ? (selected.checked / selected.expected) * 100 : 0}
                 tone="green"
                 size="lg"
               />
@@ -622,30 +569,16 @@ export default function AdminMonitoring() {
 
             <div className="info-banner">
               <Icon name="shield" size={15} className="info-banner__icon" />
-              QR tokens rotate every 20 seconds. If an anomaly is detected, pause check-in and
-              contact the teacher.
+              QR tokens expire after {data.institution.qrTokenTtlSeconds} seconds. If an anomaly is detected, pause check-in and contact the teacher.
             </div>
 
             <div className="row" style={{ gap: 8 }}>
               <Button
                 variant={selected.qr ? 'secondary' : 'primary'}
                 icon={selected.qr ? 'pause' : 'play'}
-                onClick={() => {
-                  toggleQr(selected.id)
-                  setSelected((current) => (current ? { ...current, qr: !current.qr } : current))
-                }}
+                onClick={() => void toggleQr(selected.id)}
               >
                 {selected.qr ? 'Pause QR check-in' : 'Resume QR check-in'}
-              </Button>
-              <Button
-                variant="ghost"
-                icon="alertTriangle"
-                onClick={() => {
-                  toast({ type: 'error', title: 'Session flagged', text: `${selected.code} added to the review queue.` })
-                  setSelected(null)
-                }}
-              >
-                Flag for review
               </Button>
             </div>
           </div>

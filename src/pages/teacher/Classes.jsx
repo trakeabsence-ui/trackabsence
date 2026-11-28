@@ -1,8 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Icon } from '../../components/Icons'
 import { Badge, Button, Field, Modal, useToast } from '../../components/ui'
 import { PageHeader } from '../../components/Layout'
-import { classes, currentUser } from '../../data/mockData'
+import { createClass, getActiveTerm, listClasses } from '../../lib/api/classesApi'
+import { useAuth } from '../../lib/auth'
+import { useAppData } from '../../lib/data'
 import { cn } from '../../lib/utils'
 
 function ClassRing({ value, color }) {
@@ -28,7 +30,7 @@ function ClassRing({ value, color }) {
           transform={`rotate(-90 ${size / 2} ${size / 2})`}
         />
       </svg>
-      <span className="class-progress-ring__text">{value === 0 ? '—' : `${Math.round(value)}%`}</span>
+      <span className="class-progress-ring__text">{value === 0 ? '0%' : `${Math.round(value)}%`}</span>
     </div>
   )
 }
@@ -45,65 +47,80 @@ const emptyForm = {
 
 export default function TeacherClasses() {
   const toast = useToast()
-  const [items, setItems] = useState(classes)
+  const { profile } = useAuth()
+  const { refresh } = useAppData()
+  const [items, setItems] = useState([])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
   const [filter, setFilter] = useState('active')
   const [query, setQuery] = useState('')
   const [sort, setSort] = useState('recent')
   const [modalOpen, setModalOpen] = useState(false)
   const [form, setForm] = useState(emptyForm)
 
+  useEffect(() => {
+    const load = async () => {
+      if (!profile?.institution_id) return
+      setLoading(true)
+      setError('')
+      try {
+        const data = await listClasses(profile.institution_id)
+        setItems(data)
+      } catch (loadError) {
+        setError(loadError instanceof Error ? loadError.message : 'Classes could not be loaded.')
+      } finally {
+        setLoading(false)
+      }
+    }
+    void load()
+  }, [profile?.institution_id])
+
   const counts = {
     all: items.length,
-    active: items.filter((item) => item.status === 'active').length,
-    archived: items.filter((item) => item.status === 'archived').length,
+    active: items.filter((item) => !item.is_archived).length,
+    archived: items.filter((item) => item.is_archived).length,
   }
 
   const visible = items
-    .filter((item) => (filter === 'all' ? true : item.status === filter))
-    .filter((item) =>
-      `${item.code} ${item.title} ${item.room}`.toLowerCase().includes(query.trim().toLowerCase()),
-    )
+    .filter((item) => (filter === 'all' ? true : item.is_archived ? 'archived' : 'active') === filter)
+    .filter((item) => `${item.code} ${item.title} ${item.room}`.toLowerCase().includes(query.trim().toLowerCase()))
     .sort((a, b) => {
       if (sort === 'name') return a.title.localeCompare(b.title)
-      if (sort === 'attendance') return b.attendance - a.attendance
-      if (sort === 'students') return b.students - a.students
+      if (sort === 'students') return (b.expected_students ?? 0) - (a.expected_students ?? 0)
       return 0
     })
 
   const update = (key, value) => setForm((current) => ({ ...current, [key]: value }))
 
-  const createClass = (event) => {
-    event.preventDefault()
+  const handleCreateClass = async (event) => {
+    event?.preventDefault?.()
     if (!form.code.trim() || !form.title.trim()) return
-    const newClass = {
-      id: `class-${Date.now()}`,
-      code: form.code.trim().toUpperCase(),
-      title: form.title.trim(),
-      description: 'Newly created class.',
-      teacher: currentUser.name,
-      teacherId: currentUser.id,
-      department: 'Computer Science',
-      term: 'Fall 2026',
-      room: form.room || 'TBD',
-      days: [form.day],
-      schedule: `${form.day} · ${form.start} – ${form.end}`,
-      time: form.start,
-      students: Number(form.expected) || 0,
-      sessions: 0,
-      attendance: 0,
-      nextSession: 'Schedule pending',
-      color: '#2563EB',
-      tint: '#EFF6FF',
-      status: 'active',
+    if (!profile?.institution_id || !profile.id) {
+      toast({ type: 'error', title: 'Teacher profile required', text: 'Your authenticated profile is required to create a class.' })
+      return
     }
-    setItems((current) => [newClass, ...current])
-    setFilter('active')
-    setForm(emptyForm)
-    setModalOpen(false)
-    toast({
-      title: 'Class created',
-      text: `${newClass.code} · ${newClass.title} is ready. Sessions can now be scheduled.`,
-    })
+
+    try {
+      const term = await getActiveTerm(profile.institution_id)
+      const created = await createClass({
+        institution_id: profile.institution_id,
+        term_id: term.id,
+        teacher_id: profile.id,
+        code: form.code,
+        title: form.title,
+        room: form.room || null,
+        expected_students: Number(form.expected) || 0,
+        is_archived: false,
+      })
+      await refresh()
+      const data = await listClasses(profile.institution_id)
+      setItems(data)
+      setModalOpen(false)
+      setForm(emptyForm)
+      toast({ title: 'Class created', text: `${created.code} ${created.title} was created.` })
+    } catch (createError) {
+      toast({ type: 'error', title: 'Class creation failed', text: createError instanceof Error ? createError.message : 'Unable to create class.' })
+    }
   }
 
   return (
@@ -111,7 +128,7 @@ export default function TeacherClasses() {
       <PageHeader
         eyebrow="Teaching workspace"
         title="Classes"
-        subtitle="Manage your courses, rosters and weekly schedules for Fall 2026."
+        subtitle="Manage your courses, rosters and weekly schedules."
         actions={
           <>
             <Button icon="download" onClick={() => toast({ type: 'info', title: 'Class list exported' })}>
@@ -131,12 +148,7 @@ export default function TeacherClasses() {
             ['archived', 'Archived', counts.archived],
             ['all', 'All classes', counts.all],
           ].map(([key, label, count]) => (
-            <button
-              key={key}
-              type="button"
-              className={cn('filter-tab', filter === key && 'is-active')}
-              onClick={() => setFilter(key)}
-            >
+            <button key={key} type="button" className={cn('filter-tab', filter === key && 'is-active')} onClick={() => setFilter(key)}>
               {label}
               <span className="filter-tab__count">{count}</span>
             </button>
@@ -146,23 +158,37 @@ export default function TeacherClasses() {
         <div className="toolbar">
           <div className="search-field" style={{ width: 240 }}>
             <Icon name="search" size={15} />
-            <input
-              className="input"
-              placeholder="Search classes…"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
+            <input className="input" placeholder="Search classes" value={query} onChange={(event) => setQuery(event.target.value)} />
           </div>
           <select className="select" style={{ width: 150 }} value={sort} onChange={(event) => setSort(event.target.value)}>
             <option value="recent">Recently active</option>
-            <option value="name">Name A–Z</option>
-            <option value="attendance">Highest attendance</option>
+            <option value="name">Name A-Z</option>
             <option value="students">Largest class</option>
           </select>
         </div>
       </div>
 
-      {visible.length === 0 ? (
+      {loading ? (
+        <div className="card">
+          <div className="empty-state">
+            <div className="empty-state__icon">
+              <Icon name="book" size={22} />
+            </div>
+            <h3>Loading classes</h3>
+            <p>Reading your class workspace from the database.</p>
+          </div>
+        </div>
+      ) : error ? (
+        <div className="card">
+          <div className="empty-state">
+            <div className="empty-state__icon">
+              <Icon name="alertTriangle" size={22} />
+            </div>
+            <h3>Unable to load classes</h3>
+            <p>{error}</p>
+          </div>
+        </div>
+      ) : visible.length === 0 ? (
         <div className="card">
           <div className="empty-state">
             <div className="empty-state__icon">
@@ -175,61 +201,41 @@ export default function TeacherClasses() {
       ) : (
         <div className="class-grid">
           {visible.map((item) => (
-            <a
-              className="class-card"
-              key={item.id}
-              href={`#/teacher/classes/${item.id}`}
-              style={{ '--class-color': item.color, '--class-tint': item.tint }}
-            >
+            <a className="class-card" key={item.id} href={`#/teacher/classes/${item.id}`} style={{ '--class-color': item.color ?? '#2563EB', '--class-tint': '#EFF6FF' }}>
               <div className="class-card__top">
                 <div style={{ minWidth: 0 }}>
                   <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
                     <span className="class-code">{item.code}</span>
-                    {item.status === 'archived' && <Badge tone="slate">Archived</Badge>}
+                    {item.is_archived && <Badge tone="slate">Archived</Badge>}
                   </div>
                   <h3 className="mt-8">{item.title}</h3>
                 </div>
-                <ClassRing value={item.attendance} color={item.color} />
+                <ClassRing value={0} color={item.color ?? '#2563EB'} />
               </div>
-
               <div className="class-card__meta">
                 <span>
                   <Icon name="calendar" size={12} />
-                  {item.schedule}
+                  Schedule pending
                 </span>
                 <span>
                   <Icon name="mapPin" size={12} />
-                  {item.room} · {item.term}
+                  {item.room ?? 'TBD'}
                 </span>
               </div>
-
               <div className="class-card__stats">
                 <div>
                   <div className="class-stat__label">Students</div>
-                  <div className="class-stat__value">{item.students}</div>
+                  <div className="class-stat__value">{item.expected_students ?? 0}</div>
                 </div>
                 <div>
                   <div className="class-stat__label">Sessions</div>
-                  <div className="class-stat__value">{item.sessions}</div>
+                  <div className="class-stat__value">0</div>
                 </div>
               </div>
-
               <div className="class-card__foot">
                 <span className="row" style={{ gap: 5 }}>
-                  <span
-                    className="status-dot"
-                    style={{
-                      background:
-                        item.status === 'archived'
-                          ? '#94A3B8'
-                          : item.attendance >= 90
-                            ? '#16A34A'
-                            : item.attendance >= 85
-                              ? '#D97706'
-                              : '#DC2626',
-                    }}
-                  />
-                  {item.nextSession}
+                  <span className="status-dot" style={{ background: item.is_archived ? '#94A3B8' : '#16A34A' }} />
+                  {item.is_archived ? 'Archived' : 'Active'}
                 </span>
                 <span className="card-link">
                   Open <Icon name="arrowRight" size={12} />
@@ -251,79 +257,26 @@ export default function TeacherClasses() {
             <Button variant="ghost" onClick={() => setModalOpen(false)}>
               Cancel
             </Button>
-            <Button variant="primary" icon="plus" onClick={createClass}>
+            <Button variant="primary" icon="plus" onClick={() => void handleCreateClass()}>
               Create class
             </Button>
           </>
         }
       >
-        <form onSubmit={createClass}>
+        <form onSubmit={(event) => void handleCreateClass(event)}>
           <div className="form-grid">
             <Field label="Class code">
-              <input
-                className="input"
-                placeholder="CS-320"
-                value={form.code}
-                onChange={(event) => update('code', event.target.value)}
-                required
-              />
+              <input className="input" value={form.code} onChange={(event) => update('code', event.target.value)} required />
+            </Field>
+            <Field label="Title">
+              <input className="input" value={form.title} onChange={(event) => update('title', event.target.value)} required />
             </Field>
             <Field label="Room">
-              <input
-                className="input"
-                placeholder="B-204"
-                value={form.room}
-                onChange={(event) => update('room', event.target.value)}
-              />
-            </Field>
-            <Field label="Class title" full>
-              <input
-                className="input"
-                placeholder="Distributed Systems"
-                value={form.title}
-                onChange={(event) => update('title', event.target.value)}
-                required
-              />
-            </Field>
-            <Field label="Day">
-              <select className="select" value={form.day} onChange={(event) => update('day', event.target.value)}>
-                {['Mon', 'Tue', 'Wed', 'Thu', 'Fri'].map((day) => (
-                  <option key={day} value={day}>{day}</option>
-                ))}
-              </select>
+              <input className="input" value={form.room} onChange={(event) => update('room', event.target.value)} />
             </Field>
             <Field label="Expected students">
-              <input
-                className="input"
-                type="number"
-                min="1"
-                value={form.expected}
-                onChange={(event) => update('expected', event.target.value)}
-              />
+              <input className="input" type="number" min={0} value={form.expected} onChange={(event) => update('expected', event.target.value)} />
             </Field>
-            <Field label="Starts">
-              <input
-                className="input"
-                type="time"
-                value={form.start}
-                onChange={(event) => update('start', event.target.value)}
-              />
-            </Field>
-            <Field label="Ends">
-              <input
-                className="input"
-                type="time"
-                value={form.end}
-                onChange={(event) => update('end', event.target.value)}
-              />
-            </Field>
-            <div className="field--full">
-              <div className="info-banner">
-                <Icon name="info" size={15} className="info-banner__icon" />
-                Sessions will be generated from this schedule for the active term. You can import a
-                full timetable later.
-              </div>
-            </div>
           </div>
         </form>
       </Modal>

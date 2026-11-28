@@ -2,13 +2,13 @@ import { useAuth } from '../lib/auth'
 import { useState } from 'react'
 import { Icon, LogoMark } from '../components/Icons'
 import { Button, Field } from '../components/ui'
-import { institution } from '../data/mockData'
+const institution = { name: import.meta.env.VITE_INSTITUTION_NAME || 'ClassTrack' }
 
 
 const features = [
-  { icon: 'qr', text: 'Dynamic QR check-in that rotates every 20 seconds' },
-  { icon: 'sparkles', text: 'AI timetable import from a photo or pasted text' },
-  { icon: 'chart', text: 'Live attendance analytics and accreditation reports' },
+  { icon: 'qr', text: 'QR check-in for scheduled attendance sessions' },
+  { icon: 'calendar', text: 'Class and timetable management' },
+  { icon: 'chart', text: 'Reports generated from your attendance records' },
 ]
 
 export default function Login() {
@@ -92,24 +92,10 @@ export default function Login() {
             ))}
           </div>
 
-          <div className="auth__stats">
-            <div className="auth__stat">
-              <strong>2,418</strong>
-              <span>Students tracked</span>
-            </div>
-            <div className="auth__stat">
-              <strong>92%</strong>
-              <span>Average attendance</span>
-            </div>
-            <div className="auth__stat">
-              <strong>18</strong>
-              <span>Live sessions today</span>
-            </div>
-          </div>
         </div>
 
         <div className="tiny" style={{ color: '#64748B', position: 'relative', zIndex: 1 }}>
-          © 2026 ClassTrack · {institution.name} · SOC 2 Type II
+          © {new Date().getFullYear()} ClassTrack · {institution.name}
         </div>
       </aside>
 

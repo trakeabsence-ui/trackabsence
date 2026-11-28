@@ -14,37 +14,40 @@ import {
   useToast,
 } from '../../components/ui'
 import { PageHeader } from '../../components/Layout'
-import { departments, teachers as seedTeachers } from '../../data/mockData'
+import { useAppData } from '../../lib/data'
 import { downloadCsv } from '../../lib/utils'
 import { cn } from '../../lib/utils'
-
-const departmentColor = Object.fromEntries(departments.map((item) => [item.name, item.color]))
+import { supabase } from '../../lib/supabase'
 
 const statusMeta = {
   active: { label: 'Active', tone: 'green' },
   watch: { label: 'Watch', tone: 'amber' },
   leave: { label: 'On leave', tone: 'slate' },
+  invited: { label: 'Invited', tone: 'blue' },
 }
 
-const emptyInvite = {
+const emptyInvite = (departmentId = '') => ({
   first: '',
   last: '',
   email: '',
-  department: 'Computer Science',
-  title: 'Lecturer',
-  sendWelcome: true,
-}
+  departmentId,
+  title: '',
+})
 
 export default function AdminTeachers() {
   const toast = useToast()
-  const [items, setItems] = useState(seedTeachers)
+  const { data, refresh } = useAppData()
+  const departments = data.departments
+  const departmentColor = Object.fromEntries(departments.map((item) => [item.name, item.color]))
+  const [items, setItems] = useState(data.teachers)
   const [query, setQuery] = useState('')
   const [department, setDepartment] = useState('all')
   const [status, setStatus] = useState('all')
   const [sort, setSort] = useState('rate')
   const [inviteOpen, setInviteOpen] = useState(false)
-  const [invite, setInvite] = useState(emptyInvite)
+  const [invite, setInvite] = useState(() => emptyInvite(departments[0]?.id ?? ''))
   const [selected, setSelected] = useState(null)
+  const [inviting, setInviting] = useState(false)
 
   const filtered = useMemo(() => {
     const list = items
@@ -60,49 +63,54 @@ export default function AdminTeachers() {
       if (sort === 'name') return a.name.localeCompare(b.name)
       if (sort === 'classes') return b.classes - a.classes
       if (sort === 'students') return b.students - a.students
-      return b.rate - a.rate
+      return (b.rate ?? -1) - (a.rate ?? -1)
     })
   }, [items, department, status, query, sort])
 
   const stats = useMemo(() => {
-    const active = items.filter((teacher) => teacher.status === 'active')
-    const average = active.reduce((sum, teacher) => sum + teacher.rate, 0) / Math.max(1, active.length)
+    const active = items.filter((teacher) => teacher.status === 'active' || teacher.status === 'watch')
+    const measured = active.filter((teacher) => teacher.rate !== null)
+    const average = measured.length
+      ? (measured.reduce((sum, teacher) => sum + teacher.rate, 0) / measured.length).toFixed(1)
+      : '—'
     return {
-      total: 84,
-      active: 76,
-      average: average.toFixed(1),
+      total: items.length,
+      active: active.length,
+      average,
       watch: items.filter((teacher) => teacher.status === 'watch' || teacher.rate < 80).length,
     }
   }, [items])
 
   const updateInvite = (key, value) => setInvite((current) => ({ ...current, [key]: value }))
 
-  const sendInvite = (event) => {
+  const sendInvite = async (event) => {
     event.preventDefault()
-    if (!invite.first.trim() || !invite.last.trim() || !invite.email.trim()) return
-    const teacher = {
-      id: `t-${Date.now()}`,
-      name: `${invite.first} ${invite.last}`.trim(),
-      initials: `${invite.first[0] ?? ''}${invite.last[0] ?? ''}`.toUpperCase(),
-      email: invite.email.trim().toLowerCase(),
-      department: invite.department,
-      title: invite.title,
-      classes: 0,
-      students: 0,
-      rate: 0,
-      lastActive: 'Invited just now',
-      status: 'active',
-      color: departmentColor[invite.department] ?? '#2563EB',
+    if (!invite.first.trim() || !invite.last.trim() || !invite.email.trim() || !invite.departmentId) return
+    setInviting(true)
+    try {
+      const { error } = await supabase.functions.invoke('invite-teacher', {
+        body: {
+          firstName: invite.first.trim(),
+          lastName: invite.last.trim(),
+          email: invite.email.trim().toLowerCase(),
+          departmentId: invite.departmentId,
+          title: invite.title.trim() || null,
+        },
+      })
+      if (error) throw new Error(error.message)
+      await refresh()
+      setInvite(emptyInvite(departments[0]?.id ?? ''))
+      setInviteOpen(false)
+      toast({ title: 'Invitation sent', text: `${invite.first.trim()} ${invite.last.trim()} can now activate their account.` })
+    } catch (error) {
+      toast({
+        type: 'error',
+        title: 'Invitation failed',
+        text: error instanceof Error ? error.message : 'The invitation service is unavailable.',
+      })
+    } finally {
+      setInviting(false)
     }
-    setItems((current) => [teacher, ...current])
-    setInvite(emptyInvite)
-    setInviteOpen(false)
-    toast({
-      title: 'Invitation sent',
-      text: invite.sendWelcome
-        ? `${teacher.name} received a welcome email and can now activate their account.`
-        : `${teacher.name} was added to the faculty directory.`,
-    })
   }
 
   const exportDirectory = () => {
@@ -140,7 +148,7 @@ export default function AdminTeachers() {
             <Button icon="download" onClick={exportDirectory}>
               Export
             </Button>
-            <Button variant="primary" icon="userPlus" onClick={() => setInviteOpen(true)}>
+            <Button variant="primary" icon="userPlus" onClick={() => setInviteOpen(true)} disabled={departments.length === 0}>
               Invite teacher
             </Button>
           </>
@@ -161,7 +169,7 @@ export default function AdminTeachers() {
           value={stats.active}
           icon="checkCircle"
           tone="green"
-          sub="5 on leave · 3 pending"
+          sub={`${items.filter((teacher) => teacher.status === 'invited').length} invited`}
         />
         <StatCard
           label="Average attendance"
@@ -218,6 +226,7 @@ export default function AdminTeachers() {
               <option value="active">Active</option>
               <option value="watch">Watch</option>
               <option value="leave">On leave</option>
+              <option value="invited">Invited</option>
             </select>
             <span className="toolbar__spacer" />
             <span className="tiny muted">{filtered.length} teachers</span>
@@ -278,7 +287,7 @@ export default function AdminTeachers() {
                   <td className="cell-strong">{teacher.classes}</td>
                   <td>{teacher.students}</td>
                   <td>
-                    {teacher.rate === 0 ? (
+                    {teacher.rate == null || teacher.rate === 0 ? (
                       <span className="muted">—</span>
                     ) : (
                       <div className="row" style={{ gap: 8 }}>
@@ -318,26 +327,6 @@ export default function AdminTeachers() {
                         >
                           Manage classes
                         </MenuItem>
-                        <MenuItem
-                          icon="mail"
-                          onClick={() => toast({ title: 'Message sent', text: `A message was delivered to ${teacher.email}.` })}
-                        >
-                          Send message
-                        </MenuItem>
-                        <div className="menu-sep" />
-                        <MenuItem
-                          icon="shield"
-                          danger
-                          onClick={() =>
-                            toast({
-                              type: 'info',
-                              title: 'Account access',
-                              text: 'Access changes require a second administrator in the demo.',
-                            })
-                          }
-                        >
-                          Manage access
-                        </MenuItem>
                       </Dropdown>
                     </div>
                   </td>
@@ -361,9 +350,7 @@ export default function AdminTeachers() {
         </div>
 
         <div className="table-footer">
-          <span>
-            Showing {filtered.length} of {items.length} faculty records · 84 accounts institution-wide
-          </span>
+          <span>Showing {filtered.length} of {items.length} faculty records</span>
           <span className="tiny muted">Attendance excludes cancelled sessions</span>
         </div>
       </section>
@@ -413,7 +400,7 @@ export default function AdminTeachers() {
           </div>
           <div className="card__body">
             <div className="quick-actions">
-              <button type="button" className="quick-action" onClick={() => setInviteOpen(true)}>
+              <button type="button" className="quick-action" onClick={() => setInviteOpen(true)} disabled={departments.length === 0}>
                 <span className="quick-action__icon">
                   <Icon name="userPlus" size={15} />
                 </span>
@@ -425,36 +412,11 @@ export default function AdminTeachers() {
                 </span>
                 Export directory
               </button>
-              <button
-                type="button"
-                className="quick-action"
-                onClick={() =>
-                  toast({ type: 'info', title: 'Bulk import', text: 'Upload a CSV of faculty records from the HR system.' })
-                }
-              >
-                <span className="quick-action__icon">
-                  <Icon name="upload" size={15} />
-                </span>
-                Bulk import
-              </button>
-              <button
-                type="button"
-                className="quick-action"
-                onClick={() =>
-                  toast({ title: 'Audit log exported', text: 'Account and permission changes for the last 30 days.' })
-                }
-              >
-                <span className="quick-action__icon">
-                  <Icon name="fileText" size={15} />
-                </span>
-                Audit log
-              </button>
             </div>
             <div className="info-banner mt-16">
               <Icon name="shield" size={15} className="info-banner__icon" />
               <span>
-                <strong>Policy:</strong> teacher accounts are provisioned through SSO. Manual invites
-                expire after 7 days.
+                Teacher invitations are sent through the secured Supabase invitation function.
               </span>
             </div>
           </div>
@@ -465,15 +427,15 @@ export default function AdminTeachers() {
         open={inviteOpen}
         onClose={() => setInviteOpen(false)}
         title="Invite a teacher"
-        subtitle="Send an invitation to join the Northbridge workspace. They will set their own password."
+        subtitle={`Send an invitation to join ${data.institution.name}.`}
         icon="userPlus"
         footer={
           <>
             <Button variant="ghost" onClick={() => setInviteOpen(false)}>
               Cancel
             </Button>
-            <Button variant="primary" icon="send" onClick={sendInvite}>
-              Send invitation
+            <Button variant="primary" icon="send" onClick={sendInvite} disabled={inviting}>
+            {inviting ? 'Sending…' : 'Send invitation'}
             </Button>
           </>
         }
@@ -500,7 +462,7 @@ export default function AdminTeachers() {
               <input
                 className="input"
                 type="email"
-                placeholder="first.last@northbridge.edu"
+                placeholder="teacher@institution.edu"
                 value={invite.email}
                 onChange={(event) => updateInvite('email', event.target.value)}
                 required
@@ -509,42 +471,25 @@ export default function AdminTeachers() {
             <Field label="Department">
               <select
                 className="select"
-                value={invite.department}
-                onChange={(event) => updateInvite('department', event.target.value)}
+                value={invite.departmentId}
+                onChange={(event) => updateInvite('departmentId', event.target.value)}
+                required
               >
                 {departments.map((item) => (
-                  <option key={item.code} value={item.name}>
+                  <option key={item.id} value={item.id}>
                     {item.name}
                   </option>
                 ))}
               </select>
             </Field>
             <Field label="Academic title">
-              <select
-                className="select"
+              <input
+                className="input"
                 value={invite.title}
                 onChange={(event) => updateInvite('title', event.target.value)}
-              >
-                {['Lecturer', 'Senior Lecturer', 'Assistant Professor', 'Associate Professor', 'Professor'].map(
-                  (title) => (
-                    <option key={title} value={title}>
-                      {title}
-                    </option>
-                  ),
-                )}
-              </select>
+                placeholder="Optional"
+              />
             </Field>
-            <div className="field--full">
-              <label className="row" style={{ gap: 8, cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  className="checkbox"
-                  checked={invite.sendWelcome}
-                  onChange={(event) => updateInvite('sendWelcome', event.target.checked)}
-                />
-                <span className="small">Send a welcome email with onboarding instructions</span>
-              </label>
-            </div>
           </div>
         </form>
       </Modal>
@@ -555,23 +500,7 @@ export default function AdminTeachers() {
         title={selected?.name ?? 'Teacher'}
         subtitle={selected ? `${selected.title} · ${selected.department}` : ''}
         icon="graduation"
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setSelected(null)}>
-              Close
-            </Button>
-            <Button
-              variant="primary"
-              icon="mail"
-              onClick={() => {
-                toast({ title: 'Message sent', text: `A message was delivered to ${selected?.email}.` })
-                setSelected(null)
-              }}
-            >
-              Send message
-            </Button>
-          </>
-        }
+        footer={<Button variant="ghost" onClick={() => setSelected(null)}>Close</Button>}
       >
         {selected && (
           <div className="stack" style={{ gap: 14 }}>

@@ -2,18 +2,12 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Icon, LogoMark } from './Icons'
 import { Avatar, Dropdown, IconButton, MenuItem } from './ui'
-import {
-  adminUser,
-  classes,
-  currentUser,
-  institution,
-  notifications as seedNotifications,
-  teachers,
-} from '../data/mockData'
+import { useAppData } from '../lib/data'
+import { useAuth } from '../lib/auth'
 import { cn } from '../lib/utils'
 import { adminNav, navigate, pageTitles, teacherNav } from '../lib/navigation'
 
-function currentTitle(route) {
+function currentTitle(route, classes) {
   if (route.startsWith('/teacher/classes/')) {
     const id = route.split('/')[3]
     return classes.find((item) => item.id === id)?.code ?? 'Class'
@@ -25,9 +19,20 @@ function currentTitle(route) {
    Sidebar
    -------------------------------------------------------------------------- */
 function Sidebar({ role, route, open, onClose }) {
-  const user = role === 'admin' ? adminUser : currentUser
+  const { signOut } = useAuth()
+  const { data } = useAppData()
+  const user = role === 'admin' ? data.adminUser : data.currentUser
+  const institution = data.institution
   const nav = role === 'admin' ? adminNav : teacherNav
   const base = role === 'admin' ? '/admin' : '/teacher'
+
+  const handleSignOut = async () => {
+    try {
+      await signOut()
+    } finally {
+      navigate('/login')
+    }
+  }
 
   return (
     <aside className={cn('sidebar', open && 'is-open')} aria-label="Main navigation">
@@ -139,16 +144,28 @@ function Sidebar({ role, route, open, onClose }) {
           </a>
         </div>
 
-        <a href={`#${base}/profile`} className="user-chip" onClick={onClose}>
-          <Avatar name={user.name} size="sm" color={user.color} />
-          <span className="user-chip__meta">
-            <span className="user-chip__name">{user.name}</span>
-            <span className="user-chip__role">
-              {role === 'admin' ? 'Administrator' : 'Teacher'}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 }}>
+          <a href={`#${base}/profile`} className="user-chip" onClick={onClose} style={{ flex: 1, minWidth: 0 }}>
+            <Avatar name={user.name} size="sm" color={user.color} />
+            <span className="user-chip__meta">
+              <span className="user-chip__name">{user.name}</span>
+              <span className="user-chip__role">
+                {role === 'admin' ? 'Administrator' : 'Teacher'}
+              </span>
             </span>
-          </span>
-          <Icon name="chevronRight" size={14} className="muted" />
-        </a>
+            <Icon name="chevronRight" size={14} className="muted" />
+          </a>
+          <button
+            type="button"
+            className="icon-btn"
+            title="Sign out"
+            aria-label="Sign out"
+            onClick={handleSignOut}
+            style={{ color: '#DC2626', flexShrink: 0, padding: 8, borderRadius: 8 }}
+          >
+            <Icon name="logout" size={16} />
+          </button>
+        </div>
       </div>
     </aside>
   )
@@ -166,7 +183,8 @@ const notificationTone = {
 }
 
 function NotificationBell() {
-  const [items, setItems] = useState(seedNotifications)
+  const { data } = useAppData()
+  const [items, setItems] = useState(data.notifications)
   const unread = items.filter((item) => item.unread).length
 
   return (
@@ -250,9 +268,19 @@ function NotificationBell() {
    Topbar
    -------------------------------------------------------------------------- */
 function Topbar({ role, route, onOpenMenu, onOpenPalette }) {
-  const user = role === 'admin' ? adminUser : currentUser
+  const { signOut } = useAuth()
+  const { data } = useAppData()
+  const user = role === 'admin' ? data.adminUser : data.currentUser
   const roleLabel = role === 'admin' ? 'Administration' : 'Teacher workspace'
-  const title = currentTitle(route)
+  const title = currentTitle(route, data.classes)
+
+  const handleSignOut = async () => {
+    try {
+      await signOut()
+    } finally {
+      navigate('/login')
+    }
+  }
 
   return (
     <header className="topbar">
@@ -314,7 +342,7 @@ function Topbar({ role, route, onOpenMenu, onOpenPalette }) {
             Switch to {role === 'admin' ? 'teacher' : 'admin'} view
           </MenuItem>
           <div className="menu-sep" />
-          <MenuItem icon="logout" danger onClick={() => navigate('/login')}>
+          <MenuItem icon="logout" danger onClick={handleSignOut}>
             Sign out
           </MenuItem>
         </Dropdown>
@@ -327,6 +355,7 @@ function Topbar({ role, route, onOpenMenu, onOpenPalette }) {
    Command palette
    -------------------------------------------------------------------------- */
 function PaletteDialog({ onClose, role }) {
+  const { data } = useAppData()
   const [query, setQuery] = useState('')
   const inputRef = useRef(null)
 
@@ -336,7 +365,7 @@ function PaletteDialog({ onClose, role }) {
   }, [])
 
   const pages = role === 'admin' ? adminNav : teacherNav
-  const people = role === 'admin' ? teachers.map((teacher) => ({
+  const people = role === 'admin' ? data.teachers.map((teacher) => ({
     id: teacher.id,
     label: teacher.name,
     sub: teacher.department,
@@ -344,7 +373,7 @@ function PaletteDialog({ onClose, role }) {
     icon: 'graduation',
   })) : []
 
-  const classResults = role === 'admin' ? [] : classes
+  const classResults = role === 'admin' ? [] : data.classes
     .filter((item) => item.status === 'active')
     .map((item) => ({
       id: item.id,

@@ -10,18 +10,10 @@ import {
 } from '../../components/ui'
 import { PageHeader } from '../../components/Layout'
 import { LineChart } from '../../components/Charts'
-import {
-  adminDistribution,
-  adminTrend,
-  alerts,
-  departments,
-  institution,
-  kpis,
-  liveSessions,
-  teacherLeaderboard,
-} from '../../data/mockData'
+import { useAppData } from '../../lib/data'
 import { downloadCsv } from '../../lib/utils'
 import { cn } from '../../lib/utils'
+import { supabase } from '../../lib/supabase'
 
 const severity = {
   high: { tone: 'red', icon: 'alertTriangle', bg: '#FEF2F2', color: '#DC2626' },
@@ -31,7 +23,24 @@ const severity = {
 
 export default function AdminDashboard() {
   const toast = useToast()
+  const { data, refresh } = useAppData()
+  const adminDistribution = data.teacherDistribution
+  const adminTrend = data.teacherTrend
+  const alerts = data.alerts
+  const departments = data.departments
+  const institution = data.institution
+  const kpis = data.kpis
+  const liveSessions = data.liveSessions
+  const teacherLeaderboard = data.teacherLeaderboard
+  const atRiskStudents = data.atRiskStudents
+  const classReports = data.classReports
+  const riskRate = kpis.adminStudents
+    ? Math.round((atRiskStudents.length / kpis.adminStudents) * 1000) / 10
+    : 0
   const [range, setRange] = useState('12w')
+  const trendChange = adminTrend.length > 1
+    ? Math.round((adminTrend[adminTrend.length - 1].value - adminTrend[0].value) * 10) / 10
+    : null
 
   const exportReport = () => {
     downloadCsv(
@@ -41,16 +50,32 @@ export default function AdminDashboard() {
         Students: item.students,
         Classes: item.classes,
         'Attendance rate': `${item.rate}%`,
-        Trend: `${item.trend > 0 ? '+' : ''}${item.trend} pts`,
       })),
     )
     toast({ title: 'Institution report downloaded', text: 'Department attendance data exported as CSV.' })
   }
 
+  const acknowledgeAll = async () => {
+    const unreadIds = data.notifications.filter((notification) => notification.unread).map((notification) => notification.id)
+    if (unreadIds.length === 0) return
+
+    const { error } = await supabase
+      .from('notifications')
+      .update({ read_at: new Date().toISOString() })
+      .in('id', unreadIds)
+    if (error) {
+      toast({ type: 'error', title: 'Could not acknowledge alerts', text: error.message })
+      return
+    }
+
+    await refresh()
+    toast({ title: 'Alerts acknowledged', text: `${unreadIds.length} alerts marked as read.` })
+  }
+
   return (
     <>
       <PageHeader
-        eyebrow="Administration · Fall 2026"
+        eyebrow={`Administration · ${institution.term}`}
         title="Institution overview"
         subtitle={`${institution.name} · ${kpis.adminStudents.toLocaleString()} students · ${kpis.adminTeachers} teachers · ${kpis.adminClasses} classes`}
         actions={
@@ -79,15 +104,14 @@ export default function AdminDashboard() {
           value={kpis.adminStudents.toLocaleString()}
           icon="users"
           tone="blue"
-          trend="+4.2%"
-          sub="vs. last term"
+          sub="institution-wide"
         />
         <StatCard
           label="Teaching staff"
           value={kpis.adminTeachers}
           icon="graduation"
           tone="purple"
-          sub="76 active · 5 on leave"
+          sub={`${kpis.adminActiveTeachers} active`}
         />
         <StatCard
           label="Average attendance"
@@ -95,7 +119,6 @@ export default function AdminDashboard() {
           suffix="%"
           icon="chart"
           tone="green"
-          trend="+1.6 pts"
           sub="institution-wide"
         />
         <StatCard
@@ -115,7 +138,13 @@ export default function AdminDashboard() {
               <p className="card__sub">Weighted average across all departments</p>
             </div>
             <div className="row" style={{ gap: 8 }}>
-              <Badge tone="green" dot>+1.6 pts</Badge>
+              {trendChange === null ? (
+                <Badge tone="slate">Not enough trend data</Badge>
+              ) : (
+                <Badge tone={trendChange >= 0 ? 'green' : 'red'} dot>
+                  {trendChange > 0 ? '+' : ''}{trendChange} pts
+                </Badge>
+              )}
               <select className="select select--sm" style={{ width: 110 }} defaultValue="all" aria-label="Department">
                 <option value="all">All depts</option>
                 <option value="cs">CS</option>
@@ -136,7 +165,7 @@ export default function AdminDashboard() {
               <span className="chart-legend__item"><span className="legend-dot" style={{ background: '#2563EB' }} />Institution</span>
               <span className="chart-legend__item"><span className="legend-dot" style={{ background: '#CBD5E1' }} />Target</span>
             </span>
-            <span className="tiny muted">Updated 2 minutes ago</span>
+            <span className="tiny muted">Based on completed sessions</span>
           </div>
         </section>
 
@@ -150,24 +179,22 @@ export default function AdminDashboard() {
             <span>check-ins</span>
           </div>
           <div className="insight-card__sub">
-            <span style={{ color: '#4ADE80', fontWeight: 600 }}>▲ 8.2%</span> vs. last Thursday · 96.4% QR success
+            Attendance records recorded today
           </div>
           <div className="insight-stats">
             <div className="insight-stat">
               <div className="insight-stat__label">Live sessions</div>
-              <div className="insight-stat__value">18</div>
+              <div className="insight-stat__value">{kpis.liveNow}</div>
             </div>
             <div className="insight-stat">
-              <div className="insight-stat__label">Avg. check-in</div>
-              <div className="insight-stat__value">1.8s</div>
-            </div>
-            <div className="insight-stat">
-              <div className="insight-stat__label">Open alerts</div>
-              <div className="insight-stat__value" style={{ color: '#FCA5A5' }}>5</div>
+              <div className="insight-stat__label">Unread alerts</div>
+              <div className="insight-stat__value" style={{ color: '#FCA5A5' }}>
+                {data.notifications.filter((notification) => notification.unread).length}
+              </div>
             </div>
             <div className="insight-stat">
               <div className="insight-stat__label">Departments</div>
-              <div className="insight-stat__value">6</div>
+              <div className="insight-stat__value">{departments.length}</div>
             </div>
           </div>
         </section>
@@ -192,13 +219,7 @@ export default function AdminDashboard() {
                       <span className="small strong">{department.name}</span>
                       <span className="tiny muted">{department.students} students · {department.classes} classes</span>
                     </span>
-                    <span className="row" style={{ gap: 8 }}>
-                      <span className={cn('trend', department.trend >= 0 ? 'trend--up' : 'trend--down')}>
-                        <Icon name={department.trend >= 0 ? 'arrowUpRight' : 'arrowDownRight'} size={11} />
-                        {Math.abs(department.trend)}
-                      </span>
-                      <span className="small strong" style={{ width: 42, textAlign: 'right' }}>{department.rate}%</span>
-                    </span>
+                    <span className="small strong" style={{ width: 42, textAlign: 'right' }}>{department.rate}%</span>
                   </div>
                   <Progress
                     value={department.rate}
@@ -209,7 +230,7 @@ export default function AdminDashboard() {
             </div>
           </div>
           <div className="card__footer">
-            <span className="tiny muted">Institution average: 91.8%</span>
+            <span className="tiny muted">Institution average: {kpis.adminRate ?? '—'}%</span>
             <span className="tiny muted">Target: 90%</span>
           </div>
         </section>
@@ -236,12 +257,12 @@ export default function AdminDashboard() {
             ))}
           </div>
           <div className="card__footer">
-            <span className="tiny muted">Minimum 3 classes taught</span>
+            <span className="tiny muted">Based on completed session attendance</span>
             <button
               type="button"
               className="card-link"
               style={{ border: 0, background: 'none' }}
-              onClick={() => toast({ type: 'info', title: 'Leaderboard methodology', text: 'Weighted by class size and sessions held.' })}
+              onClick={() => toast({ type: 'info', title: 'Leaderboard methodology', text: 'Rates are calculated from attendance records for completed sessions.' })}
             >
               How it works
             </button>
@@ -271,7 +292,9 @@ export default function AdminDashboard() {
               </thead>
               <tbody>
                 {liveSessions.slice(0, 4).map((session) => {
-                  const percent = Math.round((session.checked / session.expected) * 100)
+                  const percent = session.expected
+                    ? Math.round((session.checked / session.expected) * 100)
+                    : 0
                   return (
                     <tr key={session.id}>
                       <td>
@@ -301,9 +324,9 @@ export default function AdminDashboard() {
             </table>
           </div>
           <div className="card__footer">
-            <span className="tiny muted">4 of 18 sessions shown</span>
+            <span className="tiny muted">{Math.min(4, liveSessions.length)} of {liveSessions.length} live sessions shown</span>
             <a className="card-link" href="#/admin/monitoring">
-              View all 18 <Icon name="arrowRight" size={12} />
+              View all {liveSessions.length} <Icon name="arrowRight" size={12} />
             </a>
           </div>
         </section>
@@ -341,7 +364,7 @@ export default function AdminDashboard() {
               type="button"
               className="card-link"
               style={{ border: 0, background: 'none' }}
-              onClick={() => toast({ title: 'Alerts acknowledged' })}
+              onClick={() => void acknowledgeAll()}
             >
               Acknowledge all
             </button>
@@ -370,26 +393,24 @@ export default function AdminDashboard() {
         <section className="card">
           <div className="card__body">
             <div className="mini-label">At-risk population</div>
-            <div className="stat-card__value mt-8">146 <span>students</span></div>
-            <div className="tiny muted mt-4">6.0% of total enrollment</div>
-            <Progress value={6} tone="red" className="mt-12" />
+            <div className="stat-card__value mt-8">{atRiskStudents.length} <span>students</span></div>
+            <div className="tiny muted mt-4">{riskRate}% of enrolled students</div>
+            <Progress value={riskRate} tone="red" className="mt-12" />
             <div className="row row--between mt-8">
-              <span className="tiny muted">Last term: 172</span>
-              <span className="trend trend--up"><Icon name="arrowDownRight" size={11} /> 15%</span>
+              <span className="tiny muted">Threshold: {data.institution.riskWarningPct}%</span>
             </div>
           </div>
         </section>
         <section className="card">
           <div className="card__body">
-            <div className="mini-label">Data quality</div>
-            <div className="stat-card__value mt-8">98.2 <span>%</span></div>
-            <div className="tiny muted mt-4">Sessions with complete attendance</div>
+            <div className="mini-label">Attendance records</div>
+            <div className="stat-card__value mt-8">{kpis.attendanceRecords.toLocaleString()}</div>
+            <div className="tiny muted mt-4">Across completed sessions</div>
             <div className="row mt-12" style={{ gap: 6 }}>
-              <Badge tone="green" dot>Healthy</Badge>
-              <Badge tone="slate">1,946 sessions</Badge>
+              <Badge tone="slate">{classReports.reduce((sum, item) => sum + item.sessions, 0)} completed sessions</Badge>
             </div>
             <a className="card-link mt-12" href="#/admin/reports" style={{ display: 'inline-flex' }}>
-              Review data quality <Icon name="arrowRight" size={12} />
+              View reports <Icon name="arrowRight" size={12} />
             </a>
           </div>
         </section>

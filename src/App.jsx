@@ -4,6 +4,7 @@ import { navigate, pageTitles } from './lib/navigation'
 import { LogoMark } from './components/Icons'
 import { Button, EmptyState, ToastProvider } from './components/ui'
 import { AuthProvider, useAuth } from './lib/auth'
+import { DataProvider } from './lib/data'
 import Login from './pages/Login'
 import Register from './pages/Register'
 import ResetPassword from './pages/ResetPassword'
@@ -151,9 +152,6 @@ function Workspace() {
     if (session && role === 'teacher' && path.startsWith('/admin')) {
       navigate('/teacher/dashboard')
     }
-    if (session && role === 'admin' && path.startsWith('/teacher')) {
-      navigate('/admin/dashboard')
-    }
   }, [loading, session, role, path])
 
   useEffect(() => {
@@ -184,7 +182,15 @@ function Workspace() {
   if (path === '/login') return <Login />
   if (path === '/register') return <Register />
   if (path === '/reset') return <ResetPassword />
-  if (path === '/checkin') return <CheckIn initialCode={route.query.get('code') ?? ''} />
+  if (path === '/checkin') {
+    return (
+      <CheckIn
+        initialCode={route.query.get('code') ?? ''}
+        initialToken={route.query.get('token') ?? ''}
+        sessionId={route.query.get('sid') ?? ''}
+      />
+    )
+  }
 
   const isTeacher = path === '/teacher' || path.startsWith('/teacher/')
   const isAdmin = path === '/admin' || path.startsWith('/admin/')
@@ -211,9 +217,11 @@ function Workspace() {
   else page = <NotFound role={viewRole} />
 
   return (
-    <AppShell role={viewRole} route={path === base ? `${base}/dashboard` : path}>
-      {page}
-    </AppShell>
+    <DataProvider>
+      <AppShell role={viewRole} route={path === base ? `${base}/dashboard` : path}>
+        {page}
+      </AppShell>
+    </DataProvider>
   )
 }
 

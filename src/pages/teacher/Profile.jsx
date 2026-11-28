@@ -1,21 +1,150 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Icon } from '../../components/Icons'
 import { Avatar, Badge, Button, Field, Toggle, useToast } from '../../components/ui'
 import { PageHeader } from '../../components/Layout'
-import { adminUser, classes, currentUser, institution } from '../../data/mockData'
+import { useAppData } from '../../lib/data'
+import { useAuth } from '../../lib/auth'
+import { supabase } from '../../lib/supabase'
 
 export default function Profile({ role = 'teacher' }) {
   const toast = useToast()
-  const user = role === 'admin' ? adminUser : currentUser
+  const { data, refresh } = useAppData()
+  const { profile, resetPassword } = useAuth()
+  const user = role === 'admin' ? data.adminUser : data.currentUser
+  const classes = data.classes
+  const institution = data.institution
+  const departments = data.departments
+  const [form, setForm] = useState(() => ({
+    firstName: user.firstName,
+    lastName: user.lastName,
+    title: user.title === '—' ? '' : user.title,
+    departmentId: user.departmentId,
+    phone: user.phone === '—' ? '' : user.phone,
+    office: user.office === '—' ? '' : user.office,
+    bio: user.bio,
+  }))
+  const [saving, setSaving] = useState(false)
   const [prefs, setPrefs] = useState({
     sessions: true,
     weekly: true,
     risk: true,
     product: false,
   })
-  const [mfa, setMfa] = useState(role === 'admin')
+  const [preferencesLoaded, setPreferencesLoaded] = useState(false)
 
-  const save = () => toast({ title: 'Profile updated', text: 'Your changes were saved successfully.' })
+  useEffect(() => {
+    let active = true
+    supabase
+      .from('profile_preferences')
+      .select('session_reminders, weekly_digest, risk_alerts, product_updates')
+      .eq('user_id', user.id)
+      .maybeSingle()
+      .then(({ data: preferences, error }) => {
+        if (!active) return
+        if (error) {
+          setPreferencesLoaded(true)
+          toast({ type: 'error', title: 'Could not load preferences', text: error.message })
+          return
+        }
+        if (preferences) {
+          setPrefs({
+            sessions: preferences.session_reminders,
+            weekly: preferences.weekly_digest,
+            risk: preferences.risk_alerts,
+            product: preferences.product_updates,
+          })
+        }
+        setPreferencesLoaded(true)
+      })
+    return () => {
+      active = false
+    }
+  }, [toast, user.id])
+
+  const updateForm = (key, value) => setForm((current) => ({ ...current, [key]: value }))
+
+  const save = async () => {
+    if (!form.firstName.trim() || !form.lastName.trim()) {
+      toast({ type: 'error', title: 'Name required', text: 'First and last names cannot be empty.' })
+      return
+    }
+
+    setSaving(true)
+    const { error: profileError } = await supabase
+      .from('profiles')
+      .update({
+        first_name: form.firstName.trim(),
+        last_name: form.lastName.trim(),
+        title: form.title.trim() || null,
+        department_id: form.departmentId || null,
+      })
+      .eq('id', user.id)
+      .select('id')
+      .single()
+
+    if (profileError) {
+      setSaving(false)
+      toast({ type: 'error', title: 'Profile update failed', text: profileError.message })
+      return
+    }
+
+    const { error: detailsError } = await supabase.from('teacher_private_details').upsert(
+      {
+        teacher_id: user.id,
+        institution_id: institution.id,
+        phone: form.phone.trim() || null,
+        office: form.office.trim() || null,
+        bio: form.bio.trim() || null,
+      },
+      { onConflict: 'teacher_id' },
+    )
+
+    setSaving(false)
+    if (detailsError) {
+      toast({
+        type: 'error',
+        title: 'Some profile details were not saved',
+        text: `Your public profile was saved, but contact details failed: ${detailsError.message}`,
+      })
+      return
+    }
+
+    await refresh()
+    toast({ title: 'Profile updated', text: 'Your changes were saved to the database.' })
+  }
+
+  const updatePreference = async (key, value) => {
+    const columns = {
+      sessions: 'session_reminders',
+      weekly: 'weekly_digest',
+      risk: 'risk_alerts',
+      product: 'product_updates',
+    }
+    const previous = prefs[key]
+    setPrefs((current) => ({ ...current, [key]: value }))
+    const { error } = await supabase.from('profile_preferences').upsert(
+      {
+        user_id: user.id,
+        institution_id: institution.id,
+        [columns[key]]: value,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'user_id' },
+    )
+    if (error) {
+      setPrefs((current) => ({ ...current, [key]: previous }))
+      toast({ type: 'error', title: 'Preference was not saved', text: error.message })
+    }
+  }
+
+  const sendPasswordReset = async () => {
+    const { error } = await resetPassword(user.email)
+    if (error) {
+      toast({ type: 'error', title: 'Password reset failed', text: error.message })
+      return
+    }
+    toast({ title: 'Password reset email sent', text: `Check ${user.email} for the reset link.` })
+  }
 
   return (
     <>
@@ -24,8 +153,8 @@ export default function Profile({ role = 'teacher' }) {
         title="Profile"
         subtitle="Manage your personal information, teaching load and notification preferences."
         actions={
-          <Button variant="primary" icon="check" onClick={save}>
-            Save changes
+          <Button variant="primary" icon="check" onClick={save} disabled={saving}>
+            {saving ? 'Saving…' : 'Save changes'}
           </Button>
         }
       />
@@ -37,19 +166,13 @@ export default function Profile({ role = 'teacher' }) {
           <div className="profile-head__info">
             <div className="profile-head__name">
               {user.name}
-              <Badge tone="green" dot>Verified</Badge>
+              <Badge tone={profile?.status === 'active' ? 'green' : 'slate'} dot>
+                {profile?.status ?? 'Unknown'}
+              </Badge>
             </div>
             <div className="profile-head__sub">
               {user.title} · {user.department}
             </div>
-          </div>
-          <div className="row" style={{ gap: 8, paddingBottom: 4 }}>
-            <Button size="sm" icon="camera" onClick={() => toast({ type: 'info', title: 'Upload a new photo', text: 'JPG or PNG, at least 400 × 400 px.' })}>
-              Change photo
-            </Button>
-            <Button size="sm" variant="ghost" icon="settings" onClick={() => toast({ type: 'info', title: 'Account settings' })}>
-              Settings
-            </Button>
           </div>
         </div>
         <div className="profile-meta-grid" style={{ padding: '18px 24px 22px', marginTop: 6 }}>
@@ -103,10 +226,6 @@ export default function Profile({ role = 'teacher' }) {
                   <Icon name="building" size={14} className="muted" />
                   <span className="small">{user.department}</span>
                 </div>
-                <div className="row" style={{ gap: 9 }}>
-                  <Icon name="clock" size={14} className="muted" />
-                  <span className="small">Office hours: Tue & Thu, 14:00 – 15:30</span>
-                </div>
               </div>
             </div>
           </section>
@@ -116,7 +235,7 @@ export default function Profile({ role = 'teacher' }) {
               <div className="card__header card__header--bordered">
                 <div>
                   <h3 className="card__title">Institution oversight</h3>
-                  <p className="card__sub">Fall 2026</p>
+                  <p className="card__sub">{institution.term}</p>
                 </div>
               </div>
               <div className="card__body">
@@ -133,14 +252,14 @@ export default function Profile({ role = 'teacher' }) {
                   ))}
                 </div>
                 <div className="divider mt-16 mb-8" />
-                {['Computer Science', 'Engineering', 'Mathematics', 'Business'].map((department, index) => (
-                  <div className="load-item" key={department}>
-                    <span className="load-item__dot" style={{ background: ['#2563EB', '#0D9488', '#7C3AED', '#D97706'][index] }} />
+                {departments.map((department) => (
+                  <div className="load-item" key={department.code}>
+                    <span className="load-item__dot" style={{ background: department.color }} />
                     <div className="load-item__main">
-                      <div className="load-item__name">{department}</div>
-                      <div className="load-item__sub">{['38', '31', '24', '27'][index]} classes</div>
+                      <div className="load-item__name">{department.name}</div>
+                      <div className="load-item__sub">{department.classes} classes · {department.students} students</div>
                     </div>
-                    <Badge tone="slate">Oversight</Badge>
+                    <Badge tone="slate">{department.rate}%</Badge>
                   </div>
                 ))}
               </div>
@@ -150,7 +269,7 @@ export default function Profile({ role = 'teacher' }) {
               <div className="card__header card__header--bordered">
                 <div>
                   <h3 className="card__title">Teaching load</h3>
-                  <p className="card__sub">5 active classes · 180 students</p>
+                  <p className="card__sub">{classes.filter((item) => item.status === 'active').length} active classes · {data.kpis.teacherStudents} students</p>
                 </div>
                 <a className="card-link" href="#/teacher/classes">View all</a>
               </div>
@@ -180,19 +299,21 @@ export default function Profile({ role = 'teacher' }) {
               <div className="grid grid-2" style={{ gap: 10 }}>
                 <div className="card" style={{ padding: 12, boxShadow: 'none' }}>
                   <div className="mini-label">Attendance</div>
-                  <div className="stat-card__value" style={{ fontSize: 20, color: 'var(--green)' }}>92.4%</div>
+                  <div className="stat-card__value" style={{ fontSize: 20, color: 'var(--green)' }}>
+                    {data.kpis.teacherAvg == null ? '—' : `${data.kpis.teacherAvg}%`}
+                  </div>
                 </div>
                 <div className="card" style={{ padding: 12, boxShadow: 'none' }}>
                   <div className="mini-label">Sessions</div>
-                  <div className="stat-card__value" style={{ fontSize: 20 }}>81</div>
+                  <div className="stat-card__value" style={{ fontSize: 20 }}>{data.raw.sessions.filter((session) => session.status === 'completed').length}</div>
                 </div>
                 <div className="card" style={{ padding: 12, boxShadow: 'none' }}>
                   <div className="mini-label">Students</div>
-                  <div className="stat-card__value" style={{ fontSize: 20 }}>180</div>
+                  <div className="stat-card__value" style={{ fontSize: 20 }}>{data.kpis.teacherStudents}</div>
                 </div>
                 <div className="card" style={{ padding: 12, boxShadow: 'none' }}>
                   <div className="mini-label">At risk</div>
-                  <div className="stat-card__value" style={{ fontSize: 20, color: 'var(--red)' }}>4</div>
+                  <div className="stat-card__value" style={{ fontSize: 20, color: 'var(--red)' }}>{data.kpis.atRisk}</div>
                 </div>
               </div>
             </div>
@@ -211,33 +332,40 @@ export default function Profile({ role = 'teacher' }) {
             <div className="card__body">
               <div className="form-grid">
                 <Field label="First name">
-                  <input className="input" defaultValue={user.firstName} />
+                  <input className="input" value={form.firstName} onChange={(event) => updateForm('firstName', event.target.value)} required />
                 </Field>
                 <Field label="Last name">
-                  <input className="input" defaultValue={user.lastName} />
+                  <input className="input" value={form.lastName} onChange={(event) => updateForm('lastName', event.target.value)} required />
                 </Field>
-                <Field label="Email" hint="Changing your email requires verification.">
-                  <input className="input" type="email" defaultValue={user.email} />
+                <Field label="Email" hint="Email is managed by your sign-in account.">
+                  <input className="input" type="email" value={user.email} readOnly />
                 </Field>
                 <Field label="Phone">
-                  <input className="input" defaultValue={user.phone} />
+                  <input className="input" value={form.phone} onChange={(event) => updateForm('phone', event.target.value)} />
                 </Field>
                 <Field label="Job title">
-                  <input className="input" defaultValue={user.title} />
+                  <input className="input" value={form.title} onChange={(event) => updateForm('title', event.target.value)} />
                 </Field>
                 <Field label="Department">
-                  <input className="input" defaultValue={user.department} />
+                  <select className="select" value={form.departmentId} onChange={(event) => updateForm('departmentId', event.target.value)}>
+                    <option value="">Unassigned</option>
+                    {departments.map((department) => (
+                      <option key={department.id} value={department.id}>{department.name}</option>
+                    ))}
+                  </select>
                 </Field>
                 <Field label="Office" full>
-                  <input className="input" defaultValue={user.office} />
+                  <input className="input" value={form.office} onChange={(event) => updateForm('office', event.target.value)} />
                 </Field>
                 <Field label="Bio" full>
-                  <textarea className="textarea" defaultValue={user.bio} />
+                  <textarea className="textarea" value={form.bio} onChange={(event) => updateForm('bio', event.target.value)} />
                 </Field>
               </div>
               <div className="row row--between mt-16">
-                <span className="tiny muted">Last updated on November 12, 2026</span>
-                <Button variant="primary" size="sm" icon="check" onClick={save}>Save changes</Button>
+                <span className="tiny muted">Profile data is synced with your institution.</span>
+                <Button variant="primary" size="sm" icon="check" onClick={save} disabled={saving}>
+                  {saving ? 'Saving…' : 'Save changes'}
+                </Button>
               </div>
             </div>
           </section>
@@ -246,15 +374,15 @@ export default function Profile({ role = 'teacher' }) {
             <div className="card__header card__header--bordered">
               <div>
                 <h3 className="card__title">Notifications</h3>
-                <p className="card__sub">Choose what reaches your inbox</p>
+                <p className="card__sub">{preferencesLoaded ? 'Choose what reaches your inbox' : 'Loading saved preferences…'}</p>
               </div>
               <Icon name="bell" size={17} className="muted" />
             </div>
             <div className="card__body">
               {[
-                ['sessions', 'Session reminders', 'A reminder 30 minutes before each scheduled session.'],
+                ['sessions', 'Session reminders', `A reminder ${institution.checkinOpensMinutesBefore} minutes before each scheduled session.`],
                 ['weekly', 'Weekly attendance digest', 'A Monday summary of attendance and at-risk students.'],
-                ['risk', 'At-risk student alerts', 'Immediate alert when a student falls below 75%.'],
+                ['risk', 'At-risk student alerts', `Immediate alert when a student falls below ${institution.riskWarningPct}%.`],
                 ['product', 'Product updates', 'New features and improvements from ClassTrack.'],
               ].map(([key, title, text]) => (
                 <div className="switch-row" key={key}>
@@ -265,7 +393,7 @@ export default function Profile({ role = 'teacher' }) {
                   <Toggle
                     checked={prefs[key]}
                     label={title}
-                    onChange={(value) => setPrefs((current) => ({ ...current, [key]: value }))}
+                    onChange={(value) => void updatePreference(key, value)}
                   />
                 </div>
               ))}
@@ -284,27 +412,17 @@ export default function Profile({ role = 'teacher' }) {
               <div className="switch-row">
                 <div>
                   <div className="switch-row__title">Password</div>
-                  <div className="switch-row__text">Last changed 3 months ago.</div>
+                  <div className="switch-row__text">Password changes are managed through Supabase Auth.</div>
                 </div>
-                <Button size="sm" variant="secondary" onClick={() => toast({ type: 'info', title: 'Password reset email sent' })}>
+                <Button size="sm" variant="secondary" onClick={() => void sendPasswordReset()}>
                   Change
                 </Button>
               </div>
               <div className="switch-row">
                 <div>
                   <div className="switch-row__title">Two-factor authentication</div>
-                  <div className="switch-row__text">Require a verification code when signing in.</div>
+                  <div className="switch-row__text">Manage multi-factor authentication through your Supabase Auth security settings.</div>
                 </div>
-                <Toggle checked={mfa} label="Two-factor authentication" onChange={setMfa} />
-              </div>
-              <div className="switch-row">
-                <div>
-                  <div className="switch-row__title">Active sessions</div>
-                  <div className="switch-row__text">MacBook Pro · Chrome · Casablanca, MA (current)</div>
-                </div>
-                <Button size="sm" variant="ghost" onClick={() => toast({ type: 'error', title: 'Other sessions signed out' })}>
-                  Sign out others
-                </Button>
               </div>
             </div>
           </section>

@@ -37,15 +37,29 @@ export function LineChart({
   const innerW = width - pad.left - pad.right
   const innerH = height - pad.top - pad.bottom
 
-  const values = data.map((item) => item.value)
+  const safeData = Array.isArray(data)
+    ? data
+        .filter((item) => item && Number.isFinite(Number(item.value)))
+        .map((item) => ({ ...item, value: Number(item.value) }))
+    : []
+
+  if (safeData.length === 0) {
+    return (
+      <div className="empty-state" role="status" style={{ minHeight: height, boxSizing: 'border-box' }}>
+        <p>No attendance trend data yet.</p>
+      </div>
+    )
+  }
+
+  const values = safeData.map((item) => item.value)
   const domainMin = min ?? Math.floor((Math.min(...values) - 5) / 10) * 10
   const domainMax = max ?? Math.ceil((Math.max(...values) + 3) / 10) * 10
-  const span = Math.max(1, domainMax - domainMin)
+  const span = Math.max(1, domainMax - domainMin) || 1
 
-  const points = data.map((item, index) => ({
-    x: pad.left + (index / Math.max(1, data.length - 1)) * innerW,
-    y: pad.top + innerH - ((item.value - domainMin) / span) * innerH,
+  const points = safeData.map((item, index) => ({
     ...item,
+    x: pad.left + (index / Math.max(1, safeData.length - 1)) * innerW,
+    y: pad.top + innerH - ((item.value - domainMin) / span) * innerH,
   }))
 
   const path = smoothPath(points)
@@ -57,7 +71,7 @@ export function LineChart({
       className="chart"
       viewBox={`0 0 ${width} ${height}`}
       role="img"
-      aria-label={`Attendance trend: ${data[0]?.value}${suffix} to ${data[data.length - 1]?.value}${suffix}`}
+      aria-label={`Attendance trend: ${safeData[0]?.value}${suffix} to ${safeData[safeData.length - 1]?.value}${suffix}`}
     >
       <defs>
         <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
@@ -154,8 +168,8 @@ export function BarChart({ data, height = 230, colors = ['#2563EB', '#D97706', '
   const innerW = width - pad.left - pad.right
   const innerH = height - pad.top - pad.bottom
   const totals = data.map((item) => item.present + item.late + item.absent)
-  const max = Math.ceil(Math.max(...totals) / 100) * 100
-  const step = innerW / data.length
+  const max = Math.ceil((Math.max(...totals, 0) || 0) / 100) * 100 || 1
+  const step = innerW / Math.max(1, data.length)
   const barW = Math.min(52, step * 0.52)
   const ticks = Array.from({ length: 5 }, (_, index) => (max / 4) * index)
 

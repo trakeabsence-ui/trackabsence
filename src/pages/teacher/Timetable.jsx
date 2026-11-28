@@ -2,19 +2,13 @@ import { useMemo, useState } from 'react'
 import { Icon } from '../../components/Icons'
 import { Badge, Button, Field, Modal, useToast } from '../../components/ui'
 import { PageHeader } from '../../components/Layout'
-import { classes, timetable, weekdays } from '../../data/mockData'
+import { useAppData } from '../../lib/data'
 import { cn } from '../../lib/utils'
 
 const START_MIN = 8 * 60
 const END_MIN = 18 * 60
 const ROW_MIN = 30
 const TOTAL_ROWS = (END_MIN - START_MIN) / ROW_MIN
-
-const weeks = [
-  { label: 'Nov 16 – 20, 2026', dates: [16, 17, 18, 19, 20], today: false },
-  { label: 'Nov 23 – 27, 2026', dates: [23, 24, 25, 26, 27], today: true },
-  { label: 'Nov 30 – Dec 4, 2026', dates: [30, 1, 2, 3, 4], today: false },
-]
 
 function toMinutes(time) {
   const [hours, minutes] = time.split(':').map(Number)
@@ -25,23 +19,50 @@ function rowFor(minutes) {
   return (minutes - START_MIN) / ROW_MIN + 2
 }
 
-const extractedRows = [
-  { code: 'CS-305', title: 'Database Systems', day: 'Mon', time: '11:00 – 12:30', room: 'Lab C-112', confidence: 98 },
-  { code: 'CS-220', title: 'Web Engineering', day: 'Mon', time: '14:00 – 15:30', room: 'Lab C-105', confidence: 96 },
-  { code: 'CS-301', title: 'Advanced Data Structures', day: 'Tue', time: '09:00 – 10:30', room: 'B-204', confidence: 91 },
-  { code: 'CS-410', title: 'Human-Computer Interaction', day: 'Wed', time: '14:00 – 15:30', room: 'A-310', confidence: 74 },
-]
-
-const manualDefaults = { classId: 'cs301', day: 'Mon', start: '09:00', end: '10:30', room: 'B-204' }
+function buildWeeks() {
+  const today = new Date()
+  const monday = new Date(today)
+  const day = monday.getDay() === 0 ? 7 : monday.getDay()
+  monday.setDate(monday.getDate() - (day - 1))
+  return [-1, 0, 1].map((offset) => {
+    const start = new Date(monday)
+    start.setDate(monday.getDate() + offset * 7)
+    const dates = Array.from({ length: 5 }, (_, index) => {
+      const d = new Date(start)
+      d.setDate(start.getDate() + index)
+      return d.getDate()
+    })
+    const end = new Date(start)
+    end.setDate(start.getDate() + 4)
+    return {
+      label: `${start.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} – ${end.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`,
+      dates,
+      today: offset === 0,
+    }
+  })
+}
 
 export default function TeacherTimetable() {
   const toast = useToast()
+  const { data } = useAppData()
+  const classes = data.classes
+  const timetable = data.timetable
+  const weekdays = data.weekdays
+  const weeks = buildWeeks()
   const [weekIndex, setWeekIndex] = useState(1)
   const [modalOpen, setModalOpen] = useState(false)
   const [mode, setMode] = useState('choose')
   const [fileName, setFileName] = useState('')
   const [extracted, setExtracted] = useState(false)
-  const [manual, setManual] = useState(manualDefaults)
+  const [manual, setManual] = useState({ classId: '', day: 'Mon', start: '09:00', end: '10:30', room: '' })
+  const extractedRows = timetable.slice(0, 4).map((row) => ({
+    code: row.code,
+    title: row.title,
+    day: row.day,
+    time: `${row.start} – ${row.end}`,
+    room: row.room,
+    confidence: 100,
+  }))
 
   const week = weeks[weekIndex]
   const now = { hour: 9, minute: 42 }
@@ -58,7 +79,7 @@ export default function TeacherTimetable() {
     setMode(initialMode)
     setFileName('')
     setExtracted(false)
-    setManual(manualDefaults)
+    setManual({ classId: classes[0]?.id ?? '', day: 'Mon', start: '09:00', end: '10:30', room: classes[0]?.room ?? '' })
     setModalOpen(true)
   }
 
@@ -142,7 +163,7 @@ export default function TeacherTimetable() {
             <div>
               <h3 className="card__title">{week.label}</h3>
               <p className="card__sub">
-                {week.today ? 'Week 13 · Current week' : 'Week 12 / 14 · Fall 2026'}
+                {week.today ? 'Current week' : 'Week view'}
               </p>
             </div>
             {week.today && <Badge tone="blue">This week</Badge>}
@@ -470,7 +491,7 @@ export default function TeacherTimetable() {
             <div className="field--full">
               <div className="info-banner">
                 <Icon name="info" size={15} className="info-banner__icon" />
-                This session will repeat weekly for the rest of Fall 2026. Existing sessions are not
+                This session will repeat weekly for the rest of this term. Existing sessions are not
                 affected.
               </div>
             </div>
@@ -534,7 +555,7 @@ export default function TeacherTimetable() {
               <textarea
                 className="textarea"
                 style={{ minHeight: 170, fontFamily: 'var(--mono)', fontSize: 11.5 }}
-                defaultValue={`Mon 11:00-12:30  CS-305 Database Systems  Lab C-112\nMon 14:00-15:30  CS-220 Web Engineering  Lab C-105\nTue 09:00-10:30  CS-301 Advanced Data Structures  B-204\nWed 14:00-15:30  CS-410 Human-Computer Interaction  A-310\nThu 16:00-17:30  CS-499 Capstone Project  Studio D-201`}
+                defaultValue={timetable.map((row) => `${row.day} ${row.start}-${row.end}  ${row.code} ${row.title}  ${row.room}`).join('\n')}
               />
             </Field>
 
